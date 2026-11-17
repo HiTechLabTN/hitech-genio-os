@@ -6,7 +6,8 @@ Three guarantees, enforced in one place so they cannot drift from the API:
 2. A configured token must be presented (``X-Genio-Token``, ``Authorization:
    Bearer`` or ``?token=``), compared in constant time.
 3. Dangerous capabilities (``/api/shell``, ``/api/update/apply``) stay **off**
-   unless explicitly enabled in ``config.json`` or through the environment.
+   unless explicitly enabled in ``config.json`` or through the environment;
+   ``/api/shell`` additionally requires an owner/admin session.
 
 Environment always wins over ``config.json`` so a service unit can tighten a
 deployment without editing files: ``GENIO_API_TOKEN``, ``GENIO_HOST``,

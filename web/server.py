@@ -321,12 +321,25 @@ async def delete_file(req: FileDeleteRequest):
 
 
 @app.post("/api/shell")
-async def run_shell(req: ShellCmdRequest):
+async def run_shell(req: ShellCmdRequest, request: Request):
+    # RCE: مقفول افتراضيًا (env/config)، و كي يتفتح يبقى للمالك/المدير برك
     gate = _feature_gate(
         security.shell_enabled(engine), "shell", "security.enable_shell", "GENIO_ENABLE_SHELL"
     )
     if gate:
         return gate
+    user = auth_api.current_user(request)
+    if not auth_core.has_role(user, "admin"):
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": (
+                    "shell is admin only: sign in with an owner/admin account "
+                    "(bootstrap the first account if none exists)."
+                ),
+            },
+            status_code=403,
+        )
     res = engine.run_workspace_command(req.cmd, timeout=90)
     engine.log_experience_jsonl({
         "agent": "Web-Terminal",
