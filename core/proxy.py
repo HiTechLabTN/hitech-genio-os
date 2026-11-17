@@ -9,14 +9,16 @@ uvicorn على 127.0.0.1:8099. يعني كل الطلبات توصل من **127.
 * `request.url.scheme` = http (TLS يتكسّر في Cloudflare) → الكوكي تتعمل بلا
   `Secure` في الإنتاج.
 
-القاعدة: نصدّقو الهيدرات **غير** كي الـ peer بروحو loopback (البروكسي على نفس
-الجهاز). طلب جاي من الشبكة直接 بهيدر `CF-Connecting-IP` مزيّف ما يتصدّقش.
+القاعدة: نصدّقو الهيدرات **غير** كي الـ peer في `security.trusted_networks`
+(loopback، ولا شبكة الـ tunnel 10/8 و 172.16/12) ولا في CIDR صريح متاع
+`security.trusted_proxies`. طلب جاي من الإنترنت بهيدر `CF-Connecting-IP`
+مزيّف ما يتصدّقش.
 """
 
 from __future__ import annotations
 
 import ipaddress
-from typing import Optional
+from typing import Dict, Optional
 
 from fastapi import Request
 
@@ -24,6 +26,12 @@ LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
 
 # Cloudflare يحطّ IP الحقيقي هنا؛ true-client-ip تستعملها CDN أخرى.
 _CLIENT_IP_HEADERS = ("cf-connecting-ip", "true-client-ip")
+
+# هوية الزائر اللي Cloudflare Access يبعثها بعد ما يتحقّق منو
+_IDENTITY_HEADERS = (
+    ("email", "cf-access-authenticated-user-email"),
+    ("access_jwt", "cf-access-jwt-assertion"),
+)
 
 
 def _valid_ip(value: str) -> Optional[str]:
@@ -83,6 +91,23 @@ def client_ip(request: Request) -> str:
         if found:
             return found
     return peer
+
+
+def client_identity(request: Request) -> Dict[str, str]:
+    """هوية الزائر من هيدرات Cloudflare — **غير** كي الـ peer موثوق.
+
+    peer من الإنترنت يرجّع IP متاعو بروحو، حتى لو زيّد
+    Cf-Access-Authenticated-User-Email ولا Cf-Access-Jwt-Assertion.
+    """
+    peer = peer_host(request)
+    if not trusted_peer(request):
+        return {"ip": peer}
+    identity = {"ip": client_ip(request)}
+    for key, header in _IDENTITY_HEADERS:
+        value = (request.headers.get(header) or "").strip()
+        if value:
+            identity[key] = value
+    return identity
 
 
 def is_https(request: Request) -> bool:

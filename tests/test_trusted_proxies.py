@@ -28,12 +28,13 @@ def test_config_ships_with_no_trusted_proxies():
     assert config["security"].get("trusted_proxies") == []
 
 
-def test_config_ships_with_private_networks_for_the_tunnel():
+def test_config_ships_with_loopback_and_the_tunnel_networks():
     config = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
     assert config["security"]["trusted_networks"] == [
+        "127.0.0.1/8",
+        "::1",
         "10.0.0.0/8",
         "172.16.0.0/12",
-        "192.168.0.0/16",
     ]
 
 
@@ -94,14 +95,28 @@ def test_tunnel_peer_from_10_x_with_access_jwt_is_allowed(server):
     assert response.json()["dir"] == "rtl"
 
 
-@pytest.mark.parametrize(
-    "peer",
-    ["172.17.0.2", "10.0.0.5", "192.168.0.113", "100.64.1.2", "169.254.1.1", "fd00::1", "fe80::1"],
-)
-def test_any_internal_peer_with_cloudflare_headers_is_allowed(server, peer):
-    """بلا حتى إعداد: كل شبكة داخلية + هيدر CF تتصدّق."""
+@pytest.mark.parametrize("peer", ["172.16.0.2", "172.31.255.254", "10.0.0.5", "10.255.1.2"])
+def test_trusted_network_peer_with_cloudflare_headers_is_allowed(server, peer):
+    """الشبكات الافتراضية (10/8، 172.16/12) + هيدر CF ⇒ يعدّي."""
     response = _client(server, peer).get("/api/i18n/fr", headers={"CF-Connecting-IP": "41.226.10.7"})
     assert response.status_code == 200, peer
+
+
+@pytest.mark.parametrize("peer", ["192.168.0.113", "100.64.1.2", "169.254.1.1", "fd00::1", "fe80::1"])
+def test_networks_outside_the_default_list_stay_blocked(server, peer):
+    """ما عادش فمّا trust ضمني: الشبكة لازم تكون مصرّح بيها في الإعدادات."""
+    response = _client(server, peer).get("/api/i18n/fr", headers={"CF-Connecting-IP": "41.226.10.7"})
+    assert response.status_code == 403, peer
+
+
+def test_trusted_networks_are_configurable(server, monkeypatch):
+    monkeypatch.setenv(
+        "GENIO_TRUSTED_NETWORKS", "127.0.0.1/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.5.0/24"
+    )
+    response = _client(server, "192.168.5.9").get(
+        "/api/i18n/fr", headers={"CF-Connecting-IP": "41.226.10.7"}
+    )
+    assert response.status_code == 200
 
 
 @pytest.mark.parametrize("peer", ["41.226.10.7", "8.8.8.8", "203.0.113.5", "198.51.100.7"])
@@ -113,15 +128,14 @@ def test_internet_peer_with_cloudflare_headers_stays_blocked(server, peer):
     assert response.status_code == 403, peer
 
 
-def test_peer_rewritten_by_uvicorn_is_trusted(server):
-    """uvicorn بعـ --proxy-headers يحطّ port 0: الـ peer الأصلي كان في allowlist."""
+def test_rewritten_public_peer_is_not_a_backdoor(server):
+    """حتى كان بروكسي بدّل الـ client (port 0)، عنوان عام ما يتصدّقش."""
     client = _client(server, "41.226.10.7", port=0)
     response = client.get(
         "/api/i18n/ar-TN",
         headers={"CF-Connecting-IP": "41.226.10.7", "X-Forwarded-For": "41.226.10.7"},
     )
-    assert response.status_code == 200
-    assert response.json()["dir"] == "rtl"
+    assert response.status_code == 403
 
 
 def test_rewritten_peer_without_cloudflare_headers_stays_blocked(server):

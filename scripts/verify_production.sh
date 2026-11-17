@@ -111,7 +111,7 @@ else
 
   # الكود الموجود لازم يكون فيه قاعدة الثقة بالـ Cloudflare headers، وإلا
   # البروكسي يبقى يتصدّ 403 حتى بعد التحديث
-  if grep -q 'INTERNAL_NETWORKS' "$INSTALL_DIR/core/security.py" 2>/dev/null \
+  if grep -q 'DEFAULT_TRUSTED_NETWORKS' "$INSTALL_DIR/core/security.py" 2>/dev/null \
      && grep -q 'cloudflare_evidence' "$INSTALL_DIR/core/security.py" 2>/dev/null; then
     pass "core/security.py فيه قاعدة الـ Cloudflare headers (trusted networks)"
   else

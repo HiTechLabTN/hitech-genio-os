@@ -108,17 +108,20 @@ sudo chown -R genio: /data/genio-os     # يبدّل ملكية الداتا —
 
 ```
 الطلب مقبول كان:
-  1) الـ peer = loopback                      (cloudflared/nginx على نفس الجهاز)
-  2) ولا الـ peer في شبكة داخلية معروفة و الطلب فيه هيدر Cloudflare:
-     10/8، 172.16/12، 192.168/16، 100.64/10 (CGNAT/Tailscale)،
-     169.254/16، fc00::/7، fe80::/10
-  3) ولا uvicorn بدّل الـ client من X-Forwarded-For (port 0) — يعني الـ peer
-     الأصلي كان في allowlist متاع uvicorn، و الطلب فيه هيدر Cloudflare
-  4) ولا الـ peer في security.trusted_networks  (زيد شبكاتك الخاصة)
-  5) ولا الـ peer في security.trusted_proxies  (CIDR صريح كان تحب تقفل أكثر)
+  1) الـ peer = loopback (127.0.0.1/8، ::1) — cloudflared/nginx على نفس الجهاز
+  2) ولا الـ peer في security.trusted_networks و الطلب فيه هيدر Cloudflare.
+     الافتراضي: 127.0.0.1/8، ::1، 10.0.0.0/8، 172.16.0.0/12
+     (10.x و 172.16.x هوما اللي الـ tunnel/Docker يكلّمو منnem عادةً)
+  3) ولا الـ peer في security.trusted_proxies (CIDR صريح كان تحب تقفل أكثر)
 
-هيدرات Cloudflare: CF-Connecting-IP / Cf-Access-Jwt-Assertion / CF-Ray /
-CF-Visitor / True-Client-IP. أما X-Forwarded-For وحدو ما يعدّش دليل.
+شبكة خارج القائمة = 403 حتى لو الطلب فيه Cf-Access-Authenticated-User-Email
+ولا Cf-Access-Jwt-Assertion ولا Cf-Connecting-IP: الهيدرات ما تتصدّقش إلا
+كي عنوان الـ TCP peer نفسو في القائمة. زيد شبكاتك من
+security.trusted_networks في config.json ولا من GENIO_TRUSTED_NETWORKS.
+
+هيدرات Cloudflare: Cf-Access-Authenticated-User-Email / Cf-Access-Jwt-Assertion /
+CF-Connecting-IP / CF-Ray / CF-Visitor / True-Client-IP. أما X-Forwarded-For
+وحدو ما يعدّش دليل.
 ```
 
 يعني tunnel يكلّم من `172.17.0.2` ولا `10.0.0.5` مع `CF-Connecting-IP` → يخدم
@@ -132,7 +135,7 @@ uvicorn يعوّض `request.client` بعنوان المتصفّح (من `X-Forwa
 
 ```bash
 # كان الـ tunnel على شبكة غريبة (Tailscale/WireGuard 100.64/10 مثلاً):
-GENIO_TRUSTED_NETWORKS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10
+GENIO_TRUSTED_NETWORKS=127.0.0.1/8,::1,10.0.0.0/8,172.16.0.0/12,100.64.0.0/10
 # ولا قفلها على بروكسي واحد:
 GENIO_TRUSTED_PROXIES=172.20.0.2/32
 ```
@@ -144,7 +147,7 @@ GENIO_TRUSTED_PROXIES=172.20.0.2/32
 | IP الزائر | `127.0.0.1` للكل (سجل المحاولات و audit غالط) | `core/proxy.py` يقرا `CF-Connecting-IP` / `X-Forwarded-For` — **غير** كي الطلب جاي من بروكسي loopback |
 | كوكي الجلسة | `Secure` ما تتحطّش (uvicorn يشوف http) | تتحطّ كي `X-Forwarded-Proto: https` ولا `CF-Visitor` ولا `CF-Connecting-IP` موجود |
 | SSE `/api/task/stream` | بلا headers، ممكن يتخزّن ولا يتـbuffer | `Cache-Control: no-cache, no-transform` + `X-Accel-Buffering: no` |
-| `/api/*` | loopback-only إلا كان `GENIO_API_TOKEN` | يتقبل الطلب كان جاء من **loopback**، ولا من **شبكة داخلية + أثر Cloudflare** (`trusted_networks`)، ولا من CIDR صريح (`trusted_proxies`). طلب من الإنترنت يبقى 403 حتى بـ هيدرات CF مزيّفة |
+| `/api/*` | loopback-only إلا كان `GENIO_API_TOKEN` | يتقبل الطلب كان جاء من **loopback**، ولا من peer في **`trusted_networks`** + أثر Cloudflare، ولا من CIDR صريح (`trusted_proxies`). طلب من الإنترنت يبقى 403 حتى بـ هيدرات CF مزيّفة |
 | شاشة الدخول | كانت تعرض أسماء مفاتيح (`auth.title.login`) كي الكاتالوغ ما يتجابش | صارت تعرض نص عادي، و سبب الرفض متاع السيرفر (مع IP الـ peer) يبان تحت |
 
 > الهيدرات المزيّفة من الإنترنت ما تتصدّقش: إذا الـ peer ماشي loopback،

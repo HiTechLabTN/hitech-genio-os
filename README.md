@@ -68,7 +68,7 @@ docker compose up -d
 | الحاجة | الافتراضي | كيفاش تبدّلها |
 |---|---|---|
 | الربط (bind) | `127.0.0.1` فقط | `security.host` ولا `GENIO_HOST` |
-| `/api/*` | للمحلي فقط | حطّ `security.api_token` ولا `GENIO_API_TOKEN` |
+| `/api/*` | loopback، ولا `trusted_networks` + هيدر Cloudflare | حطّ `security.api_token` ولا `GENIO_API_TOKEN`، ولا زيد شبكاتك في `GENIO_TRUSTED_NETWORKS` |
 | `/api/shell` | **مقفول** + admin برك | `security.enable_shell` ولا `GENIO_ENABLE_SHELL=1` (لازم جلسة owner/admin) |
 | `/api/update/apply` | **مقفول** | `security.enable_update` |
 | أوّل حساب | `POST /api/auth/bootstrap` (owner) | بعدو كل `/api` تحتاج جلسة + CSRF |

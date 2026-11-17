@@ -39,7 +39,7 @@ def _repo(path: Path) -> Path:
         target.write_text("# placeholder\n", encoding="utf-8")
     # علامات قاعدة الثقة بالـ Cloudflare headers (السكريبت يتحقّق منها)
     (path / "core" / "security.py").write_text(
-        "INTERNAL_NETWORKS = ()\ndef cloudflare_evidence(request):\n    return False\n",
+        "DEFAULT_TRUSTED_NETWORKS = ()\ndef cloudflare_evidence(request):\n    return False\n",
         encoding="utf-8",
     )
     (path / "file.txt").write_text("one\n", encoding="utf-8")

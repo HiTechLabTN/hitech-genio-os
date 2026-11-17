@@ -28,22 +28,10 @@ TOKEN_ENV = "GENIO_API_TOKEN"
 TRUSTED_PROXIES_ENV = "GENIO_TRUSTED_PROXIES"
 TRUSTED_NETWORKS_ENV = "GENIO_TRUSTED_NETWORKS"
 
-# شبكات داخلية (docker bridge، شبكة السيرفر، cloudflared محلي…).
-# الطلب منها يولي موثوق **كان** يحمل أثر Cloudflare (CF-Connecting-IP / Cf-Access).
-# شبكات داخلية معروفة (RFC1918 + CGNAT + link-local + IPv6 ULA/link-local).
-# أي peer فيها و الطلب فيه هيدر Cloudflare = hop داخلي (tunnel/docker/nginx)
-# و ما تحتاجش تعرف عنوانو بالضبط.
-INTERNAL_NETWORKS = (
-    "10.0.0.0/8",
-    "172.16.0.0/12",
-    "192.168.0.0/16",
-    "100.64.0.0/10",
-    "169.254.0.0/16",
-    "fc00::/7",
-    "fe80::/10",
-)
-
-DEFAULT_TRUSTED_NETWORKS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+# الشبكات اللي نصدّقو منها هيدرات Cloudflare: loopback + شبكات الـ tunnel
+# (10/8 و 172.16/12 هي اللي cloudflared/docker عادةً يكلّم منها).
+# قابلة للتبديل من security.trusted_networks ولا GENIO_TRUSTED_NETWORKS.
+DEFAULT_TRUSTED_NETWORKS = ("127.0.0.1/8", "::1", "10.0.0.0/8", "172.16.0.0/12")
 
 # أي واحد من هالهيدرات يعني الطلب عدّى من Cloudflare قبل ما يوصلنا
 CLOUDFLARE_HEADERS = (
@@ -149,23 +137,6 @@ def cloudflare_evidence(request: Request) -> bool:
     return any((request.headers.get(name) or "").strip() for name in CLOUDFLARE_HEADERS)
 
 
-def client_is_internal(request: Request) -> bool:
-    """الـ peer على شبكة داخلية (ماشي عنوان عام من الإنترنت)؟"""
-    host = (request.client.host if request.client else "") or ""
-    return _matches(host, list(INTERNAL_NETWORKS))
-
-
-def client_was_rewritten(request: Request) -> bool:
-    """uvicorn بدّل الـ client من X-Forwarded-For؟
-
-    `--proxy-headers --forwarded-allow-ips=…` يعوّض `scope["client"]` بعنوان
-    الهيدر مع port 0. يعني الـ peer الأصلي كان في الـ allowlist (بروكسي
-    معرّف عند uvicorn)، و الطلب ما جاش مباشرة من الإنترنت.
-    """
-    client = request.client
-    return bool(client) and client.port == 0
-
-
 def _matches(host: str, entries: List[str]) -> bool:
     try:
         address = ipaddress.ip_address(host)
@@ -181,25 +152,20 @@ def _matches(host: str, entries: List[str]) -> bool:
 
 
 def client_is_trusted(request: Request, engine: Any) -> bool:
-    """loopback، ولا بروكسي معرّف، ولا شبكة داخلية + أثر Cloudflare.
+    """loopback، ولا بروكسي معرّف، ولا peer في trusted_networks + أثر Cloudflare.
 
     الهدف: المنصّة تخدم وراء tunnel حتى كان ما تعرفش الـ CIDR متاعو بالضبط،
-    بلا ما تتحلّ لطلب جاي من الإنترنت (حتى لو زيّد هيدرات CF).
+    بلا ما تتحلّ لطلب جاي من الإنترنت: الهيدرات ما تتصدّقش إلا كان عنوان
+    الـ TCP peer في `security.trusted_networks` (ولا loopback، ولا CIDR
+    صريح في `security.trusted_proxies`).
     """
     host = (request.client.host if request.client else "") or ""
     if client_is_loopback(request):
         return True
     if _matches(host, trusted_proxies(engine)):
         return True
-    if not cloudflare_evidence(request):
-        return False
-    # شبكة داخلية معروفة (بلا إعداد)، ولا peer بدّلو uvicorn من allowlist
-    # متاعو، ولا شبكة صرّح بيها المستعمل في الإعدادات
-    return (
-        client_is_internal(request)
-        or client_was_rewritten(request)
-        or _matches(host, trusted_networks(engine))
-    )
+    # peer من الإنترنت (حتى بـ Cf-Access / Cf-Connecting-IP) ما يتصدّقش
+    return cloudflare_evidence(request) and _matches(host, trusted_networks(engine))
 
 
 def supplied_token(request: Request) -> str:

@@ -13,13 +13,20 @@ import pytest
 from starlette.requests import Request
 from starlette.testclient import TestClient
 
-from core import proxy
+from core import proxy, security
 
 ROOT = Path(__file__).resolve().parent.parent
 PASSWORD = "genio-demo-2026"
 
+# الهيدرات اللي Cloudflare Access / Tunnel يحطّوهم وراء بعضهم
+CF_IDENTITY = {
+    "Cf-Access-Authenticated-User-Email": "azmi@hitech.tn",
+    "Cf-Access-Jwt-Assertion": "eyJhbGciOiJSUzI1NiJ9.genio.test.sig",
+    "Cf-Connecting-IP": "41.226.10.7",
+}
 
-def _request(headers=None, client=("127.0.0.1", 50000), scheme="http") -> Request:
+
+def _request(headers=None, client=("127.0.0.1", 50000), scheme="http", app=None) -> Request:
     raw = [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()]
     scope = {
         "type": "http",
@@ -33,6 +40,8 @@ def _request(headers=None, client=("127.0.0.1", 50000), scheme="http") -> Reques
         "client": client,
         "server": ("127.0.0.1", 8099),
     }
+    if app is not None:
+        scope["app"] = app
     return Request(scope)
 
 
@@ -109,6 +118,60 @@ def test_session_cookie_stays_plain_on_plain_http(loopback):
     )
     assert plain.status_code == 200
     assert "secure" not in plain.headers["set-cookie"].lower()
+
+
+# ---------------------------------------------------------------------------
+# trusted_networks: peer الـ tunnel يعدّي، و الإنترنت يبقى 403
+# ---------------------------------------------------------------------------
+def test_trusted_networks_default_to_loopback_and_the_tunnel_subnets():
+    assert security.DEFAULT_TRUSTED_NETWORKS == (
+        "127.0.0.1/8",
+        "::1",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+    )
+
+
+@pytest.mark.parametrize("peer", ["127.0.0.1", "10.1.2.3", "172.16.4.5", "172.31.9.9"])
+def test_trusted_peer_passes_and_identity_comes_from_cloudflare_headers(server, peer):
+    """peer من loopback/10.x/172.16.x ⇒ 200، و الهوية من هيدرات Cloudflare."""
+    client = TestClient(server.app, client=(peer, 50000))
+    response = client.get("/api/i18n/fr", headers=CF_IDENTITY)
+    assert response.status_code == 200, response.text
+
+    identity = proxy.client_identity(_request(CF_IDENTITY, client=(peer, 50000), app=server.app))
+    assert identity == {
+        "ip": "41.226.10.7",
+        "email": "azmi@hitech.tn",
+        "access_jwt": "eyJhbGciOiJSUzI1NiJ9.genio.test.sig",
+    }
+
+
+@pytest.mark.parametrize("peer", ["203.0.113.7", "41.226.10.7", "8.8.8.8"])
+def test_public_peer_is_403_even_with_cloudflare_identity_headers(server, peer):
+    """عنوان عام ما يتصدّقش حتى لو زيّد Cf-Access + Cf-Connecting-IP."""
+    client = TestClient(server.app, client=(peer, 50000))
+    response = client.get("/api/i18n/fr", headers=CF_IDENTITY)
+    assert response.status_code == 403, peer
+    assert peer in response.json()["error"]
+
+    # و الهوية تبقى IP متاع الـ peer، بلا إيميل ولا JWT مزيّفين
+    assert proxy.client_identity(_request(CF_IDENTITY, client=(peer, 50000), app=server.app)) == {
+        "ip": peer
+    }
+
+
+def test_trusted_network_peer_without_cloudflare_headers_is_still_refused(server):
+    client = TestClient(server.app, client=("172.16.4.5", 50000))
+    assert client.get("/api/i18n/fr").status_code == 403
+
+
+def test_trusted_networks_can_be_extended_from_the_environment(server, monkeypatch):
+    monkeypatch.setenv(
+        "GENIO_TRUSTED_NETWORKS", "127.0.0.1/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.5.0/24"
+    )
+    client = TestClient(server.app, client=("192.168.5.9", 50000))
+    assert client.get("/api/i18n/fr", headers=CF_IDENTITY).status_code == 200
 
 
 # ---------------------------------------------------------------------------

@@ -14,7 +14,7 @@ Environment=GENIO_DATA_DIR=/data/genio-os
 # ما تحتاجش تعرف CIDR متاع البروكسي: الطلبات من الشبكات الداخلية
 # (10/8، 172.16/12، 192.168/16) اللي فيها هيدرات Cloudflare تتصدّق وحدها.
 # كان الـ tunnel على شبكة غريبة، زيدها:
-# Environment=GENIO_TRUSTED_NETWORKS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10
+# Environment=GENIO_TRUSTED_NETWORKS=127.0.0.1/8,::1,10.0.0.0/8,172.16.0.0/12,100.64.0.0/10
 # ولا استعمل CIDR واحد صريح:
 # Environment=GENIO_TRUSTED_PROXIES=172.20.0.2/32
 EnvironmentFile=-/etc/genio-os/genio.env

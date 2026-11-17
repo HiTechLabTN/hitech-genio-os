@@ -179,6 +179,7 @@ security.setdefault("host", "127.0.0.1")
 security.setdefault("api_token", "")
 security.setdefault("enable_shell", False)
 security.setdefault("enable_update", False)
+security.setdefault("trusted_networks", ["127.0.0.1/8", "::1", "10.0.0.0/8", "172.16.0.0/12"])
 with open(path, "w", encoding="utf-8") as fh:
     json.dump(data, fh, indent=2, ensure_ascii=False)
     fh.write("\n")
@@ -229,7 +230,8 @@ if [ ! -f "${INSTALL_DIR}/config.json" ]; then
     "host": "127.0.0.1",
     "api_token": "",
     "enable_shell": false,
-    "enable_update": false
+    "enable_update": false,
+    "trusted_networks": ["127.0.0.1/8", "::1", "10.0.0.0/8", "172.16.0.0/12"]
   }
 }
 EOF
