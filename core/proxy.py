@@ -1,4 +1,4 @@
-"""بروكسي محلي أمام المنصّة — Cloudflare Tunnel / nginx / cloudflared.
+"""بروكسي أمام المنصّة — Cloudflare Tunnel / nginx / cloudflared.
 
 الإنتاج متاع go.hitech.tn: Cloudflare → (tunnel ولا nginx) على نفس الجهاز →
 uvicorn على 127.0.0.1:8099. يعني كل الطلبات توصل من **127.0.0.1**، و بلا

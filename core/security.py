@@ -2,7 +2,9 @@
 
 Three guarantees, enforced in one place so they cannot drift from the API:
 
-1. ``/api/*`` answers **loopback clients only** unless an API token is configured.
+1. ``/api/*`` answers only trusted peers — loopback, a peer inside
+   ``security.trusted_proxies``, or a peer inside ``security.trusted_networks``
+   that carries Cloudflare evidence — unless an API token is configured.
 2. A configured token must be presented (``X-Genio-Token``, ``Authorization:
    Bearer`` or ``?token=``), compared in constant time.
 3. Dangerous capabilities (``/api/shell``, ``/api/update/apply``) stay **off**

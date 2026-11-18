@@ -168,6 +168,55 @@ def test_trusted_networks_can_be_extended_from_the_environment(server, monkeypat
 
 
 # ---------------------------------------------------------------------------
+# trusted_networks: client_ip()/is_https() يقراو الهيدرات من peer الـ tunnel
+# ---------------------------------------------------------------------------
+_SPOOFED_HEADERS = [
+    ("CF-Connecting-IP", "41.226.10.7"),
+    ("True-Client-IP", "41.226.10.8"),
+    ("X-Forwarded-For", "41.226.10.9, 162.158.1.1"),
+]
+
+
+@pytest.mark.parametrize("peer", ["172.17.0.2", "10.0.0.5"])
+@pytest.mark.parametrize("header,value", _SPOOFED_HEADERS)
+@pytest.mark.parametrize("network", ["config", "env"])
+def test_trusted_network_peer_gets_its_client_ip_and_https_from_the_headers(
+    server, monkeypatch, peer, header, value, network
+):
+    """peer 172.x/10.x داخل trusted_networks ⇒ هيدرات البروكسي مقبولة."""
+    if network == "env":
+        monkeypatch.setenv(
+            "GENIO_TRUSTED_NETWORKS", "127.0.0.1/8,::1,10.0.0.0/8,172.16.0.0/12"
+        )
+    headers = {header: value, "CF-Ray": "8a1b2c3d4e5f", "X-Forwarded-Proto": "https"}
+    expected = value.split(",")[0].strip()
+
+    req = _request(headers, client=(peer, 50000), app=server.app)
+    assert proxy.client_ip(req) == expected
+    assert proxy.is_https(req) is True
+
+    response = TestClient(server.app, client=(peer, 50000)).get("/api/i18n/fr", headers=headers)
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize("peer", ["203.0.113.7", "41.226.10.7"])
+@pytest.mark.parametrize("header,value", _SPOOFED_HEADERS)
+def test_public_peer_cannot_borrow_the_headers_even_with_cloudflare_evidence(
+    server, peer, header, value
+):
+    """peer من الإنترنت: الهيدرات تتجاهل، و /api يبقى 403."""
+    headers = {header: value, "CF-Ray": "8a1b2c3d4e5f", "X-Forwarded-Proto": "https"}
+
+    req = _request(headers, client=(peer, 50000), app=server.app)
+    assert proxy.client_ip(req) == peer
+    assert proxy.is_https(req) is False
+
+    response = TestClient(server.app, client=(peer, 50000)).get("/api/i18n/fr", headers=headers)
+    assert response.status_code == 403, response.text
+    assert peer in response.json()["error"]
+
+
+# ---------------------------------------------------------------------------
 # ملفات النشر على سيرفر TN
 # ---------------------------------------------------------------------------
 def test_systemd_unit_runs_from_the_production_directory():
