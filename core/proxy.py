@@ -1,18 +1,18 @@
 """بروكسي أمام المنصّة — Cloudflare Tunnel / nginx / cloudflared.
 
-الإنتاج متاع go.hitech.tn: Cloudflare → (tunnel ولا nginx) على نفس الجهاز →
-uvicorn على 127.0.0.1:8099. يعني كل الطلبات توصل من **127.0.0.1**، و بلا
-هالمودويل:
+الإنتاج متاع go.hitech.tn: Cloudflare → (tunnel ولا nginx، على نفس الجهاز ولا
+في Docker) → uvicorn على 127.0.0.1:8099. يعني الـ peer إمّا loopback ولا
+عنوان داخلي (10/8، 172.16/12)، و بلا هالمودويل:
 
-* `request.client.host` = 127.0.0.1 للزوار الكل → سجل المحاولات و الـ audit
+* `request.client.host` = عنوان البروكسي للزوار الكل → سجل المحاولات و الـ audit
   يعمّرو IP غالط، و أي حدّ بالمعدّل يولي مشترك بين الناس الكل.
 * `request.url.scheme` = http (TLS يتكسّر في Cloudflare) → الكوكي تتعمل بلا
   `Secure` في الإنتاج.
 
-القاعدة: نصدّقو الهيدرات **غير** كي الـ peer في `security.trusted_networks`
-(loopback، ولا شبكة الـ tunnel 10/8 و 172.16/12) ولا في CIDR صريح متاع
-`security.trusted_proxies`. طلب جاي من الإنترنت بهيدر `CF-Connecting-IP`
-مزيّف ما يتصدّقش.
+القاعدة: نصدّقو الهيدرات **غير** كي الـ peer موثوق — loopback، ولا داخل
+`security.trusted_networks` (10/8 و 172.16/12 افتراضيًا) مع أثر Cloudflare،
+ولا CIDR صريح في `security.trusted_proxies`. طلب جاي من الإنترنت بهيدر
+`CF-Connecting-IP` مزيّف ما يتصدّقش.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from typing import Optional
 
 from fastapi import Request
 
-LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
+from core import security
 
 # Cloudflare يحطّ IP الحقيقي هنا؛ true-client-ip تستعملها CDN أخرى.
 _CLIENT_IP_HEADERS = ("cf-connecting-ip", "true-client-ip")
@@ -39,14 +39,8 @@ def peer_host(request: Request) -> str:
     return (request.client.host if request.client else "") or ""
 
 
-def from_local_proxy(request: Request) -> bool:
-    """الطلب جاي من بروكسي على نفس الجهاز؟"""
-    host = peer_host(request)
-    return host in LOOPBACK or host.startswith("127.")
-
-
 def _engine(request: Request):
-    """المحرّك من scope (كان موجود) — باش نعرفو إعدادات الثقة."""
+    """المحرّك من scope الطلب — منّو تتقرا إعدادات الثقة."""
     app = request.scope.get("app")
     return getattr(getattr(app, "state", None), "engine", None)
 
@@ -57,14 +51,7 @@ def trusted_peer(request: Request) -> bool:
     loopback، ولا شبكة داخلية مع أثر Cloudflare (tunnel/docker/nginx)،
     ولا CIDR معرّف في security.trusted_proxies.
     """
-    if from_local_proxy(request):
-        return True
-    engine = _engine(request)
-    if engine is None:
-        return False
-    from core import security
-
-    return security.client_is_trusted(request, engine)
+    return security.client_is_trusted(request, _engine(request))
 
 
 def client_ip(request: Request) -> str:
@@ -101,11 +88,7 @@ def is_https(request: Request) -> bool:
     if forwarded_proto == "http":
         return False
 
-    cf_visitor = (request.headers.get("cf-visitor") or "").lower()
-    if "https" in cf_visitor:
+    if "https" in (request.headers.get("cf-visitor") or "").lower():
         return True
     # Cloudflare دايمًا يكسّر TLS قبل الأصل، و يحطّ CF-Connecting-IP
-    if request.headers.get("cf-connecting-ip"):
-        return True
-
-    return False
+    return bool(request.headers.get("cf-connecting-ip"))

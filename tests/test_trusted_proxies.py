@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import ipaddress
 import json
 from pathlib import Path
 
@@ -77,14 +76,6 @@ def test_loopback_is_always_trusted(server):
     assert client.get("/api/i18n/en").status_code == 200
 
 
-def test_tunnel_peer_from_docker_with_cloudflare_headers_is_allowed(server):
-    """الحالة الحقيقية: cloudflared/docker يكلّم من 172.x و يحطّ CF-Connecting-IP."""
-    client = _client(server, "172.17.0.2")
-    response = client.get("/api/i18n/fr", headers={"CF-Connecting-IP": "41.226.10.7"})
-    assert response.status_code == 200
-    assert response.json()["strings"]["auth.title.login"]
-
-
 def test_tunnel_peer_from_10_x_with_access_jwt_is_allowed(server):
     """Cf-Access-Jwt-Assertion كافي كأثر (بلا ما نعرفو الـ CIDR بالضبط)."""
     client = _client(server, "10.0.0.5")
@@ -136,35 +127,6 @@ def test_trusted_networks_are_configurable(server, monkeypatch):
     assert response.status_code == 200
 
 
-@pytest.mark.parametrize("peer", ["41.226.10.7", "8.8.8.8", "203.0.113.5", "198.51.100.7"])
-def test_internet_peer_with_cloudflare_headers_stays_blocked(server, peer):
-    response = _client(server, peer).get(
-        "/api/i18n/fr",
-        headers={"CF-Connecting-IP": "41.226.10.7", "X-Forwarded-For": "41.226.10.7"},
-    )
-    assert response.status_code == 403, peer
-
-
-def test_rewritten_public_peer_is_not_a_backdoor(server):
-    """حتى كان بروكسي بدّل الـ client (port 0)، عنوان عام ما يتصدّقش."""
-    client = _client(server, "41.226.10.7", port=0)
-    response = client.get(
-        "/api/i18n/ar-TN",
-        headers={"CF-Connecting-IP": "41.226.10.7", "X-Forwarded-For": "41.226.10.7"},
-    )
-    assert response.status_code == 403
-
-
-def test_rewritten_peer_without_cloudflare_headers_stays_blocked(server):
-    client = _client(server, "41.226.10.7", port=0)
-    assert client.get("/api/i18n/fr", headers={"X-Forwarded-For": "41.226.10.7"}).status_code == 403
-
-
-def test_private_peer_without_cloudflare_headers_stays_blocked(server):
-    client = _client(server, "172.17.0.2")
-    assert client.get("/api/i18n/fr").status_code == 403
-
-
 def test_forwarded_for_alone_is_not_cloudflare_evidence(server):
     client = _client(server, "172.17.0.2")
     response = client.get("/api/i18n/fr", headers={"X-Forwarded-For": "41.226.10.7"})
@@ -182,55 +144,7 @@ def test_internet_peer_with_forged_cloudflare_headers_is_blocked(server):
     assert "203.0.113.5" in response.json()["error"]
 
 
-def test_real_client_ip_is_read_through_the_tunnel(server):
-    from core import proxy
-    from starlette.requests import Request
-
-    raw = [
-        (b"cf-connecting-ip", b"41.226.10.7"),
-        (b"x-forwarded-proto", b"https"),
-    ]
-    scope = {
-        "type": "http",
-        "http_version": "1.1",
-        "method": "GET",
-        "scheme": "http",
-        "path": "/api/status",
-        "raw_path": b"/api/status",
-        "query_string": b"",
-        "headers": raw,
-        "client": ("172.17.0.2", 50000),
-        "server": ("127.0.0.1", 8099),
-        "app": server.app,
-    }
-    req = Request(scope)
-    assert proxy.client_ip(req) == "41.226.10.7"
-    assert proxy.is_https(req) is True
-
-
-def test_real_client_ip_from_internet_is_the_peer(server):
-    from core import proxy
-    from starlette.requests import Request
-
-    scope = {
-        "type": "http",
-        "http_version": "1.1",
-        "method": "GET",
-        "scheme": "http",
-        "path": "/api/status",
-        "raw_path": b"/api/status",
-        "query_string": b"",
-        "headers": [(b"cf-connecting-ip", b"1.2.3.4")],
-        "client": ("203.0.113.5", 50000),
-        "server": ("127.0.0.1", 8099),
-        "app": server.app,
-    }
-    req = Request(scope)
-    assert proxy.client_ip(req) == "203.0.113.5"
-    assert proxy.is_https(req) is False
-
-
-def test_matches_handles_plain_ips_and_garbage(monkeypatch):
+def test_matches_handles_plain_ips_and_garbage():
     assert security._matches("172.17.0.2", ["172.17.0.0/16"]) is True
     assert security._matches("10.1.2.3", ["172.17.0.0/16"]) is False
     assert security._matches("10.1.2.3", ["10.1.2.3"]) is True

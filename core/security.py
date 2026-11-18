@@ -13,7 +13,8 @@ Three guarantees, enforced in one place so they cannot drift from the API:
 
 Environment always wins over ``config.json`` so a service unit can tighten a
 deployment without editing files: ``GENIO_API_TOKEN``, ``GENIO_HOST``,
-``GENIO_ENABLE_SHELL``, ``GENIO_ENABLE_UPDATE``.
+``GENIO_TRUSTED_PROXIES``, ``GENIO_TRUSTED_NETWORKS``, ``GENIO_ENABLE_SHELL``,
+``GENIO_ENABLE_UPDATE``.
 """
 
 from __future__ import annotations
@@ -27,8 +28,6 @@ from typing import Any, Dict, List
 from fastapi import HTTPException, Request, status
 
 TOKEN_ENV = "GENIO_API_TOKEN"
-TRUSTED_PROXIES_ENV = "GENIO_TRUSTED_PROXIES"
-TRUSTED_NETWORKS_ENV = "GENIO_TRUSTED_NETWORKS"
 
 # الشبكات اللي نصدّقو منها هيدرات Cloudflare: loopback + شبكات الـ tunnel
 # (10/8 و 172.16/12 هي اللي cloudflared/docker عادةً يكلّم منها).
@@ -52,6 +51,7 @@ LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
 _ENV_TO_SETTING = {
     "GENIO_HOST": "host",
     "GENIO_TRUSTED_PROXIES": "trusted_proxies",
+    "GENIO_TRUSTED_NETWORKS": "trusted_networks",
     "GENIO_ENABLE_SHELL": "enable_shell",
     "GENIO_ENABLE_UPDATE": "enable_update",
 }
@@ -102,16 +102,17 @@ def update_enabled(engine: Any) -> bool:
 LOGGER = logging.getLogger("genio.security")
 
 
-def client_is_loopback(request: Request) -> bool:
-    host = (request.client.host if request.client else "") or ""
+def peer_host(request: Request) -> str:
+    return (request.client.host if request.client else "") or ""
+
+
+def _is_loopback(host: str) -> bool:
     return host in LOOPBACK_HOSTS or host.startswith("127.")
 
 
-def trusted_proxies(engine: Any) -> List[str]:
-    """CIDR/IPs متاع البروكسي (cloudflared / nginx / docker) — config أو env."""
-    raw = os.environ.get(TRUSTED_PROXIES_ENV)
-    if raw is None:
-        raw = settings(engine).get("trusted_proxies") or ""
+def _cidr_list(engine: Any, key: str) -> List[str]:
+    """قائمة CIDR من config.json، مع GENIO_* كتجاوز."""
+    raw = settings(engine).get(key) or ""
     if isinstance(raw, (list, tuple)):
         items = [str(item) for item in raw]
     else:
@@ -119,19 +120,14 @@ def trusted_proxies(engine: Any) -> List[str]:
     return [item.strip() for item in items if item.strip()]
 
 
+def trusted_proxies(engine: Any) -> List[str]:
+    """CIDR/IPs متاع البروكسي (cloudflared / nginx / docker)."""
+    return _cidr_list(engine, "trusted_proxies")
+
+
 def trusted_networks(engine: Any) -> List[str]:
     """الشبكات الداخلية اللي نصدّقو منها هيدرات Cloudflare."""
-    raw = os.environ.get(TRUSTED_NETWORKS_ENV)
-    if raw is None:
-        raw = settings(engine).get("trusted_networks")
-    if raw is None:
-        return list(DEFAULT_TRUSTED_NETWORKS)
-    if isinstance(raw, (list, tuple)):
-        items = [str(item) for item in raw]
-    else:
-        items = str(raw).replace("\n", ",").split(",")
-    cleaned = [item.strip() for item in items if item.strip()]
-    return cleaned or list(DEFAULT_TRUSTED_NETWORKS)
+    return _cidr_list(engine, "trusted_networks") or list(DEFAULT_TRUSTED_NETWORKS)
 
 
 def cloudflare_evidence(request: Request) -> bool:
@@ -161,8 +157,8 @@ def client_is_trusted(request: Request, engine: Any) -> bool:
     الـ TCP peer في `security.trusted_networks` (ولا loopback، ولا CIDR
     صريح في `security.trusted_proxies`).
     """
-    host = (request.client.host if request.client else "") or ""
-    if client_is_loopback(request):
+    host = peer_host(request)
+    if _is_loopback(host):
         return True
     if _matches(host, trusted_proxies(engine)):
         return True
@@ -193,20 +189,20 @@ def check_api_access(request: Request, engine: Any) -> None:
             )
         return
     if not client_is_trusted(request, engine):
-        peer = ((request.client.host if request.client else "") or "?").strip()
-        forwarded = (request.headers.get("x-forwarded-for") or "") or "-"
+        peer = peer_host(request) or "?"
+        cf_headers = cloudflare_evidence(request)
         LOGGER.warning(
             "blocked /api request from untrusted peer %s (cf_headers=%s, xff=%s, path=%s)",
             peer,
-            cloudflare_evidence(request),
-            forwarded,
+            cf_headers,
+            (request.headers.get("x-forwarded-for") or "") or "-",
             request.url.path,
         )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=(
                 f"API is not reachable from this address (peer {peer}, "
-                f"cloudflare headers: {'yes' if cloudflare_evidence(request) else 'no'}). "
+                f"cloudflare headers: {'yes' if cf_headers else 'no'}). "
                 "Traffic must come from loopback, from an internal network or "
                 "security.trusted_networks with Cloudflare headers, or from "
                 "security.trusted_proxies. Otherwise set security.api_token "
