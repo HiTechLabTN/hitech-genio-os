@@ -109,6 +109,23 @@ def test_networks_outside_the_default_list_stay_blocked(server, peer):
     assert response.status_code == 403, peer
 
 
+def test_trusted_networks_come_from_the_config_not_from_the_code(server, monkeypatch):
+    """القائمة تتقرا من config.json: نبدّلوها، و الثقة تتبعها في الزوز الاتجاهات."""
+    monkeypatch.delenv("GENIO_TRUSTED_NETWORKS", raising=False)
+    monkeypatch.setattr(
+        server.engine,
+        "config",
+        {"security": {"trusted_networks": ["127.0.0.1/8", "::1", "192.168.5.0/24"]}},
+        raising=False,
+    )
+    headers = {"CF-Connecting-IP": "41.226.10.7"}
+
+    # شبكة من الإعدادات ⇒ مقبولة
+    assert _client(server, "192.168.5.9").get("/api/i18n/fr", headers=headers).status_code == 200
+    # 172.17.0.2 كان في الافتراضي، أما الإعدادات ما فيهاش ⇒ مرفوض
+    assert _client(server, "172.17.0.2").get("/api/i18n/fr", headers=headers).status_code == 403
+
+
 def test_trusted_networks_are_configurable(server, monkeypatch):
     monkeypatch.setenv(
         "GENIO_TRUSTED_NETWORKS", "127.0.0.1/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.5.0/24"
