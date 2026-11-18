@@ -133,18 +133,13 @@ def test_trusted_networks_default_to_loopback_and_the_tunnel_subnets():
 
 
 @pytest.mark.parametrize("peer", ["127.0.0.1", "10.1.2.3", "172.16.4.5", "172.31.9.9"])
-def test_trusted_peer_passes_and_identity_comes_from_cloudflare_headers(server, peer):
-    """peer من loopback/10.x/172.16.x ⇒ 200، و الهوية من هيدرات Cloudflare."""
+def test_trusted_peer_passes_and_the_real_ip_comes_from_cloudflare_headers(server, peer):
+    """peer من loopback/10.x/172.16.x ⇒ 200، و IP الزائر من هيدرات Cloudflare."""
     client = TestClient(server.app, client=(peer, 50000))
     response = client.get("/api/i18n/fr", headers=CF_IDENTITY)
     assert response.status_code == 200, response.text
 
-    identity = proxy.client_identity(_request(CF_IDENTITY, client=(peer, 50000), app=server.app))
-    assert identity == {
-        "ip": "41.226.10.7",
-        "email": "azmi@hitech.tn",
-        "access_jwt": "eyJhbGciOiJSUzI1NiJ9.genio.test.sig",
-    }
+    assert proxy.client_ip(_request(CF_IDENTITY, client=(peer, 50000), app=server.app)) == "41.226.10.7"
 
 
 @pytest.mark.parametrize("peer", ["203.0.113.7", "41.226.10.7", "8.8.8.8"])
@@ -155,10 +150,8 @@ def test_public_peer_is_403_even_with_cloudflare_identity_headers(server, peer):
     assert response.status_code == 403, peer
     assert peer in response.json()["error"]
 
-    # و الهوية تبقى IP متاع الـ peer، بلا إيميل ولا JWT مزيّفين
-    assert proxy.client_identity(_request(CF_IDENTITY, client=(peer, 50000), app=server.app)) == {
-        "ip": peer
-    }
+    # و IP الزائر يبقى IP متاع الـ peer، بلا ما يتأثر بـ CF-Connecting-IP المزيّف
+    assert proxy.client_ip(_request(CF_IDENTITY, client=(peer, 50000), app=server.app)) == peer
 
 
 def test_trusted_network_peer_without_cloudflare_headers_is_still_refused(server):

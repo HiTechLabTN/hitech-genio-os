@@ -124,6 +124,10 @@ CF-Connecting-IP / CF-Ray / CF-Visitor / True-Client-IP. أما X-Forwarded-For
 وحدو ما يعدّش دليل.
 ```
 
+هالهيدرات دليل على المرور بـ Cloudflare (`cloudflare_evidence`) و مصدر IP
+الحقيقي برك (`client_ip`) — ما تعطيش هوية دخول للمنصّة: الدخول يبقى
+بالإيميل/كلمة السر متاع جدول `users`، و الـ JWT ما يتخزّنش في سجل الـ audit.
+
 يعني tunnel يكلّم من `172.17.0.2` ولا `10.0.0.5` مع `CF-Connecting-IP` → يخدم
 وحدو. أما طلب من `203.0.113.5` حتى لو زيّد `CF-Connecting-IP: 127.0.0.1` → **403**
 (الحماية ما تتبناش على هيدر وحدو).
@@ -144,14 +148,16 @@ GENIO_TRUSTED_PROXIES=172.20.0.2/32
 
 | المشكل | قبل | توّا |
 |---|---|---|
-| IP الزائر | `127.0.0.1` للكل (سجل المحاولات و audit غالط) | `core/proxy.py` يقرا `CF-Connecting-IP` / `X-Forwarded-For` — **غير** كي الطلب جاي من بروكسي loopback |
+| IP الزائر | `127.0.0.1` للكل (سجل المحاولات و audit غالط) | `core/proxy.py` يقرا `CF-Connecting-IP` / `X-Forwarded-For` — **غير** كي الـ peer موثوق: loopback، ولا في `trusted_networks` مع هيدر Cloudflare، ولا في `trusted_proxies`. طلب من الإنترنت يرجّع IP الـ peer بروحو |
 | كوكي الجلسة | `Secure` ما تتحطّش (uvicorn يشوف http) | تتحطّ كي `X-Forwarded-Proto: https` ولا `CF-Visitor` ولا `CF-Connecting-IP` موجود |
 | SSE `/api/task/stream` | بلا headers، ممكن يتخزّن ولا يتـbuffer | `Cache-Control: no-cache, no-transform` + `X-Accel-Buffering: no` |
 | `/api/*` | loopback-only إلا كان `GENIO_API_TOKEN` | يتقبل الطلب كان جاء من **loopback**، ولا من peer في **`trusted_networks`** + أثر Cloudflare، ولا من CIDR صريح (`trusted_proxies`). طلب من الإنترنت يبقى 403 حتى بـ هيدرات CF مزيّفة |
 | شاشة الدخول | كانت تعرض أسماء مفاتيح (`auth.title.login`) كي الكاتالوغ ما يتجابش | صارت تعرض نص عادي، و سبب الرفض متاع السيرفر (مع IP الـ peer) يبان تحت |
 
-> الهيدرات المزيّفة من الإنترنت ما تتصدّقش: إذا الـ peer ماشي loopback،
-> `client_ip()` يرجّع IP الـ peer بروحو و يتجاهل `CF-Connecting-IP`.
+> الهيدرات المزيّفة من الإنترنت ما تتصدّقش: كان الـ peer موش موثوق (ماشي loopback،
+> ماشي في `trusted_networks` مع هيدر Cloudflare، ماشي في `trusted_proxies`)،
+> `client_ip()` يرجّع IP الـ peer بروحو و يتجاهل `CF-Connecting-IP` و `X-Forwarded-For`.
+> نفس القاعدة في `is_https()`: `X-Forwarded-Proto` ما يتحسبش من peer غير موثوق.
 
 ## 5) تحقّق آلي: `make verify-prod`
 
