@@ -21,8 +21,10 @@ make run          # http://127.0.0.1:8099
 الكود و البيانات في `/data/genio-os`، و المنصّة ورى **Cloudflare Access**:
 خطوات التثبيت، الـ systemd unit، الـ nginx/cloudflared، و أوامر التحقّق في
 [`deployment/README.md`](deployment/README.md). المنصّة تقرا `CF-Connecting-IP`
-و `X-Forwarded-Proto` غير كي الطلب جاي من بروكسي محلي، فـ IP الزائر و الكوكي
-`Secure` و SSE كاملين يخدمو ورى Cloudflare.
+و `X-Forwarded-Proto` غير كي الـ peer موثوق — loopback، ولا شبكة في
+`security.trusted_networks` (10.x / 172.16.x متاع الـ tunnel) مع أثر Cloudflare،
+ولا CIDR في `security.trusted_proxies` — فـ IP الزائر و الكوكي `Secure` و SSE
+كاملين يخدمو ورى Cloudflare.
 
 ### 🔒 حماية هوية الكوميتات
 
@@ -68,7 +70,7 @@ docker compose up -d
 | الحاجة | الافتراضي | كيفاش تبدّلها |
 |---|---|---|
 | الربط (bind) | `127.0.0.1` فقط | `security.host` ولا `GENIO_HOST` |
-| `/api/*` | loopback، ولا `trusted_networks` + هيدر Cloudflare | حطّ `security.api_token` ولا `GENIO_API_TOKEN`، ولا زيد شبكاتك في `GENIO_TRUSTED_NETWORKS` |
+| `/api/*` | loopback، ولا `trusted_networks` + هيدر Cloudflare، ولا `trusted_proxies` | حطّ `security.api_token` ولا `GENIO_API_TOKEN`، ولا زيد شبكاتك في `GENIO_TRUSTED_NETWORKS` |
 | `/api/shell` | **مقفول** + admin برك | `security.enable_shell` ولا `GENIO_ENABLE_SHELL=1` (لازم جلسة owner/admin) |
 | `/api/update/apply` | **مقفول** | `security.enable_update` |
 | أوّل حساب | `POST /api/auth/bootstrap` (owner) | بعدو كل `/api` تحتاج جلسة + CSRF |

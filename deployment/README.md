@@ -128,6 +128,13 @@ CF-Connecting-IP / CF-Ray / CF-Visitor / True-Client-IP. أما X-Forwarded-For
 الحقيقي برك (`client_ip`) — ما تعطيش هوية دخول للمنصّة: الدخول يبقى
 بالإيميل/كلمة السر متاع جدول `users`، و الـ JWT ما يتخزّنش في سجل الـ audit.
 
+`client_ip()` يقرا `CF-Connecting-IP` / `True-Client-IP` / `X-Forwarded-For`
+كان الـ peer **موثوق**: loopback، ولا peer داخل `security.trusted_networks`
+(مع أثر Cloudflare في الطلب)، ولا peer داخل `security.trusted_proxies`. يعني
+ماشي loopback برك: tunnel يكلّم من `172.17.0.2` ولا `10.0.0.5` زادة يقرا
+الهيدرات و يسجّل IP الحقيقي. نفس الشي في `is_https()` (`X-Forwarded-Proto` /
+`CF-Visitor` / وجود `CF-Connecting-IP`).
+
 يعني tunnel يكلّم من `172.17.0.2` ولا `10.0.0.5` مع `CF-Connecting-IP` → يخدم
 وحدو. أما طلب من `203.0.113.5` حتى لو زيّد `CF-Connecting-IP: 127.0.0.1` → **403**
 (الحماية ما تتبناش على هيدر وحدو).
@@ -155,9 +162,11 @@ GENIO_TRUSTED_PROXIES=172.20.0.2/32
 | شاشة الدخول | كانت تعرض أسماء مفاتيح (`auth.title.login`) كي الكاتالوغ ما يتجابش | صارت تعرض نص عادي، و سبب الرفض متاع السيرفر (مع IP الـ peer) يبان تحت |
 
 > الهيدرات المزيّفة من الإنترنت ما تتصدّقش: كان الـ peer موش موثوق (ماشي loopback،
-> ماشي في `trusted_networks` مع هيدر Cloudflare، ماشي في `trusted_proxies`)،
+> ماشي في `trusted_networks` مع أثر Cloudflare، ماشي في `trusted_proxies`)،
 > `client_ip()` يرجّع IP الـ peer بروحو و يتجاهل `CF-Connecting-IP` و `X-Forwarded-For`.
-> نفس القاعدة في `is_https()`: `X-Forwarded-Proto` ما يتحسبش من peer غير موثوق.
+> أما كان الـ peer موثوق — loopback ولا داخل `trusted_networks`/`trusted_proxies` —
+> فيقرا الهيدرات عادي (ماشي loopback برك). نفس القاعدة في `is_https()`:
+> `X-Forwarded-Proto` يتحسب غير من peer موثوق.
 
 ## 5) تحقّق آلي: `make verify-prod`
 
