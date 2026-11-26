@@ -139,6 +139,12 @@ CF-Connecting-IP / CF-Ray / CF-Visitor / True-Client-IP. أما X-Forwarded-For
 وحدو. أما طلب من `203.0.113.5` حتى لو زيّد `CF-Connecting-IP: 127.0.0.1` → **403**
 (الحماية ما تتبناش على هيدر وحدو).
 
+علاش peer معيّن تبلوكّا؟ `GET /api/diag` يرجّع `peer`، القاعدة اللي حلّت الثقة
+(`loopback` / `trusted_proxies` / `trusted_networks+cloudflare` / `blocked`)،
+`client_ip`، `is_https`، و واش فمّا هيدر Cloudflare — بلا ما تقرا الـ logs.
+الـ endpoint يتجاوب حتى للـ peer المبلوكّي (ما يعرضش قائمة الشبكات إلا ل peer
+موثوق)، فـ `curl -s https://go.hitech.tn/api/diag` يوضّح السبب من production.
+
 **مهم:** `ExecStart` متاع uvicorn **ما فيهش** `--proxy-headers`. كان زدتو،
 uvicorn يعوّض `request.client` بعنوان المتصفّح (من `X-Forwarded-For`) قبل ما
 يوصل للفحص، فالطلب يبان جاي من الإنترنت و يترد 403. `core/proxy.py` يتصرّف

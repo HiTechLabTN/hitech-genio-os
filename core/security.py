@@ -149,21 +149,29 @@ def _matches(host: str, entries: List[str]) -> bool:
     return False
 
 
-def client_is_trusted(request: Request, engine: Any) -> bool:
-    """loopback، ولا بروكسي معرّف، ولا peer في trusted_networks + أثر Cloudflare.
+def trust_reason(request: Request, engine: Any) -> str:
+    """أي قاعدة حلّت الثقة لهالطلب، ولا ``"blocked"``.
 
     الهدف: المنصّة تخدم وراء tunnel حتى كان ما تعرفش الـ CIDR متاعو بالضبط،
     بلا ما تتحلّ لطلب جاي من الإنترنت: الهيدرات ما تتصدّقش إلا كان عنوان
     الـ TCP peer في `security.trusted_networks` (ولا loopback، ولا CIDR
     صريح في `security.trusted_proxies`).
+
+    نفس الترتيب اللي يتبعو `client_ip()` و `/api/diag`، بلا نسخة ثانية.
     """
     host = peer_host(request)
     if _is_loopback(host):
-        return True
+        return "loopback"
     if _matches(host, trusted_proxies(engine)):
-        return True
+        return "trusted_proxies"
     # peer من الإنترنت (حتى بـ Cf-Access / Cf-Connecting-IP) ما يتصدّقش
-    return cloudflare_evidence(request) and _matches(host, trusted_networks(engine))
+    if cloudflare_evidence(request) and _matches(host, trusted_networks(engine)):
+        return "trusted_networks+cloudflare"
+    return "blocked"
+
+
+def client_is_trusted(request: Request, engine: Any) -> bool:
+    return trust_reason(request, engine) != "blocked"
 
 
 def supplied_token(request: Request) -> str:

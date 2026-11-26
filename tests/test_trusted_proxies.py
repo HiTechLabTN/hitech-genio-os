@@ -144,6 +144,42 @@ def test_internet_peer_with_forged_cloudflare_headers_is_blocked(server):
     assert "203.0.113.5" in response.json()["error"]
 
 
+def test_diag_shows_the_rule_that_let_the_peer_in(server):
+    """دياغنوستيك: نفس الـ peer، و أي قاعدة حلّت الثقة، و IP اللي تتشدّ."""
+    response = _client(server, "172.17.0.2").get(
+        "/api/diag", headers={"CF-Connecting-IP": "41.226.10.7"}
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["rule"] == "trusted_networks+cloudflare"
+    assert body["peer"] == "172.17.0.2"
+    assert body["client_ip"] == "41.226.10.7"
+    assert body["trusted"] is True
+
+
+@pytest.mark.parametrize(
+    "peer, env, expected",
+    [("127.0.0.1", None, "loopback"), ("172.30.5.4", "172.30.0.0/16", "trusted_proxies")],
+)
+def test_diag_names_loopback_and_configured_proxy_cidrs(server, monkeypatch, peer, env, expected):
+    if env:
+        monkeypatch.setenv("GENIO_TRUSTED_PROXIES", env)
+    assert _client(server, peer).get("/api/diag").json()["rule"] == expected
+
+
+def test_diag_answers_a_blocked_peer_without_leaking_the_networks(server):
+    """الـ peer المبلوكّي يشوف السبب (200) بدل 403 — أما بلا قائمة الشبكات."""
+    response = _client(server, "203.0.113.5").get(
+        "/api/diag", headers={"CF-Connecting-IP": "127.0.0.1"}
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["rule"] == "blocked"
+    assert body["trusted"] is False
+    assert body["peer"] == "203.0.113.5" and body["client_ip"] == "203.0.113.5"
+    assert "trusted_networks" not in body
+
+
 def test_matches_handles_plain_ips_and_garbage():
     assert security._matches("172.17.0.2", ["172.17.0.0/16"]) is True
     assert security._matches("10.1.2.3", ["172.17.0.0/16"]) is False

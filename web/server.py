@@ -12,6 +12,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import security
+from core import proxy
 from core import auth as auth_core
 from core import personas
 from core import router as model_router
@@ -91,6 +92,9 @@ async def api_security_guard(request: Request, call_next):
     """المرحلة 0 + 1: [محلي/token] ثم [جلسة + CSRF] ثم [workspace معزول]."""
     if not request.url.path.startswith("/api"):
         return await call_next(request)
+    # التشخيص لازم يوصل حتى ل peer مبلوكّي، وإلا ما نجمّوش نعرفو علاش تبلوكّا
+    if request.url.path == "/api/diag":
+        return await call_next(request)
     try:
         security.check_api_access(request, engine)
         user = auth_api.current_user(request)
@@ -110,6 +114,34 @@ async def api_security_guard(request: Request, call_next):
     finally:
         if token is not None:
             reset_workspace(token)
+
+
+@app.get("/api/diag")
+async def diag(request: Request):
+    """علاش الـ peer متاعك عدّى ولا تبلوكّا — بلا ما تقرا الـ logs.
+
+    النتيجة: `peer` (عنوان الـ TCP peer)، `rule` (loopback /
+    trusted_proxies / trusted_networks+cloudflare / blocked)، `client_ip`
+    اللي تتشدّ من الهيدرات، و `is_https`. مستثنى من بوّابة `/api` عن قصد:
+    طلب مبلوكّي لازم يشوف السبب. قائمة الشبكات ما تتعرضش إلا ل peer موثوق.
+    """
+    rule = security.trust_reason(request, engine)
+    trusted = rule != "blocked"
+    body = {
+        "ok": True,
+        "trusted": trusted,
+        "rule": rule,
+        "peer": security.peer_host(request),
+        "client_ip": proxy.client_ip(request),
+        "is_https": proxy.is_https(request),
+        "cloudflare_evidence": security.cloudflare_evidence(request),
+        "cf_connecting_ip": request.headers.get("cf-connecting-ip") or None,
+        "x_forwarded_for": request.headers.get("x-forwarded-for") or None,
+    }
+    if trusted:
+        body["trusted_proxies"] = security.trusted_proxies(engine)
+        body["trusted_networks"] = security.trusted_networks(engine)
+    return body
 
 
 class TaskRequest(BaseModel):
