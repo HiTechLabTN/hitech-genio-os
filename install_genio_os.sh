@@ -274,6 +274,14 @@ else
     "${INSTALL_DIR}/venv/bin/python" -m pip install --quiet --upgrade pip
     "${INSTALL_DIR}/venv/bin/python" -m pip install --quiet -r "${INSTALL_DIR}/requirements.txt"
     ok_msg "المتطلّبات مثبّتة"
+    # التحقّق من Cf-Access JWT يحتاج PyJWT + cryptography؛ كان ما تثبّتش،
+    # المنصّة تخدم أما trust يرفض بـ verifier_unavailable — نبيّنوها توّا.
+    if "${INSTALL_DIR}/venv/bin/python" -c "import jwt, cryptography" 2>/dev/null; then
+        ok_msg "التحقّق من Cf-Access JWT جاهز (PyJWT + cryptography)"
+    else
+        warn_msg "PyJWT/cryptography ناقصين — trust عبر الشبكات باش يرفض (verifier_unavailable)"
+        warn_msg "عاود: ${INSTALL_DIR}/venv/bin/pip install -r ${INSTALL_DIR}/requirements.txt"
+    fi
 fi
 
 # --- 4. الخدمة (systemd) -------------------------------------------------------

@@ -27,7 +27,13 @@ sudo -u genio make test             # لازم يعدّي كامل
 sudo cp deployment/genio-os.service /etc/systemd/system/genio-os.service
 sudo systemctl daemon-reload && sudo systemctl enable --now genio-os
 systemctl status genio-os --no-pager
-curl -s http://127.0.0.1:8099/api/health
+curl -s http://127.0.0.1:8099/api/diag
+
+# بعد كل تحديث: التحقّق من تبعية Cf-Access JWT قبل الـ restart
+sudo -u genio /data/genio-os/venv/bin/python -c "import jwt, cryptography; print('jwt', jwt.__version__)"
+#   ✅ jwt 2.15.1
+#   ❌ ModuleNotFoundError: عاود make install (ولا venv/bin/pip install -r requirements.txt)
+#      بلاها المنصّة تخدم أما trust عبر الشبكات يرفض بـ verifier_unavailable
 ```
 
 ## 3) الواجهة على go.hitech.tn
@@ -144,6 +150,24 @@ security.trusted_networks في config.json ولا من GENIO_TRUSTED_NETWORKS.
 من بعد أي تعديل: `sudo systemctl restart genio-os`، و `GET /api/diag`
 لازم يعطي `"cf_jwt": "valid"` و `"cf_access_configured": true` على طلب
 حقيقي عبر الدومين، و `"bad_signature"`/`"expired"` كان التحقّق يرفض.
+
+**كان `cf_jwt` ما هوش `valid`:**
+
+| القيمة | المعنى | العلاج |
+|---|---|---|
+| `verifier_unavailable` | PyJWT/cryptography ناقصين ولا مكسورين | `sudo -u genio /data/genio-os/venv/bin/pip install -r /data/genio-os/requirements.txt` ثم restart |
+| `jwks_unavailable` | السيرفر ما وصلش لـ `https://<team>/cdn-cgi/access/certs` | شوف DNS/خروج الشبكة؛ مؤقتًا رجّع `team_domain` فارغ باش ترجع للوضع القديم |
+| `missing` | الطلب ما فيهش `Cf-Access-Jwt-Assertion` | الطلب ما عدّاش من Access (تطبيق غالط ولا مسار بلا سياسة) |
+| `bad_signature` / `expired` / `bad_audience` / `bad_issuer` | توكن مزيّف ولا منتهي ولا متاع تطبيق/team آخر | راجع إعداد Access؛ هاذي هجمات محتملة |
+| `malformed` / `bad_alg` / `unknown_kid` / `bad_jwk` | توكن ما تحلّاش، ولا alg ماشي RS256، ولا `kid` ما هوش منشور في JWKS | راجع الطلب و الـ JWKS؛ عادةً توكن مزيّف |
+| `header_only` | `team_domain` فارغ (الوضع القديم) | فعّل التحقّق بالبلوك فوق |
+
+الرفض يتسجّل زادة في الـ journal:
+
+```bash
+sudo journalctl -u genio-os --since -1h | grep "blocked /api request"
+# blocked /api request from untrusted peer 172.17.0.2 (cf=verifier_unavailable, ...)
+```
 
 هيدرات Cloudflare: Cf-Access-Jwt-Assertion / Cf-Access-Authenticated-User-Email /
 CF-Connecting-IP / CF-Ray / CF-Visitor / True-Client-IP. أما X-Forwarded-For

@@ -29,9 +29,18 @@ import os
 import time
 from typing import Any, Dict, List, Optional
 
-import jwt
 import requests
 from fastapi import HTTPException, Request, status
+
+# PyJWT/cryptography اختياريين وقت الإقلاع: كان ما تثبّتش، المنصّة تخدم عادي،
+# أما التحقّق من Cf-Access JWT يفشل مقفول بـ `verifier_unavailable` ماشي
+# ImportError يطيّح التطبيق. (cryptography تنستورد وقت الحاجة، تحت.)
+try:  # pragma: no cover - الفرع يتبع البيئة
+    import jwt
+except Exception:  # ImportError، ولا مكتبة native مكسورة
+    jwt = None  # type: ignore[assignment]
+
+_VERIFIER_WARNED = False
 
 TOKEN_ENV = "GENIO_API_TOKEN"
 
@@ -188,6 +197,17 @@ def cloudflare_access(engine: Any) -> Dict[str, Any]:
     return block
 
 
+def jwt_verifier_ready() -> bool:
+    """واش PyJWT + cryptography موجودين و يخدمو؟ (ما ترفعش استثناء أبدًا)"""
+    if jwt is None:
+        return False
+    try:
+        import cryptography  # noqa: F401
+    except Exception:
+        return False
+    return True
+
+
 def _jwks(url: str) -> Dict[str, Any]:
     """JWKS متاع الـ team، مع cache بالساعة. فشل الشبكة يطلع للـ caller."""
     now = time.time()
@@ -204,10 +224,23 @@ def _jwks(url: str) -> Dict[str, Any]:
 def verify_cloudflare_jwt(request: Request, engine: Any) -> str:
     """سبب قرار الهويّة: valid / missing / expired / bad_signature / ...
 
+    كان PyJWT/cryptography ما موجودينش، نرجّعو `verifier_unavailable`:
+    المنصّة تبقى خادمة و الـ peer الموثوق يترد 403 بدل ما يعدّي، و السبب
+    يبان في `/api/diag` و في سجل الرفض.
     """
     conf = cloudflare_access(engine)
     if not conf["team_domain"]:
         return "not_configured"
+    if not jwt_verifier_ready():
+        global _VERIFIER_WARNED
+        if not _VERIFIER_WARNED:
+            LOGGER.error(
+                "cloudflare JWT verifier unavailable (PyJWT/cryptography missing): "
+                "install with `pip install -r requirements.txt` — trusted-network "
+                "requests are denied until then"
+            )
+            _VERIFIER_WARNED = True
+        return "verifier_unavailable"
     token = (request.headers.get(CF_JWT_HEADER) or "").strip()
     if not token:
         return "missing"
@@ -227,9 +260,16 @@ def verify_cloudflare_jwt(request: Request, engine: Any) -> str:
         return "unknown_kid"
     audience = conf["audience"]
     try:
+        key = jwt.PyJWK(jwk).key
+    except (ImportError, AttributeError, TypeError) as exc:
+        LOGGER.warning("cloudflare JWT verifier unusable for kid %s: %s", header.get("kid"), exc)
+        return "verifier_unavailable"
+    except Exception:
+        return "bad_jwk"
+    try:
         jwt.decode(
             token,
-            jwt.PyJWK(jwk).key,
+            key,
             algorithms=["RS256"],
             issuer=f"https://{conf['team_domain']}",
             audience=audience or None,
