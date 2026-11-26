@@ -12,11 +12,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-      - name: Install dependencies
+          # نفس نسخة الإنتاج (install_genio_os.sh يوصي بـ python3.14)
+          python-version: "3.14"
+      - name: Install dependencies (locked)
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-dev.txt
+          pip install --require-hashes -r requirements.lock -r requirements-dev.lock
       - name: Compile Python sources
         run: python -m compileall -q core web tests
       - name: Check shell scripts

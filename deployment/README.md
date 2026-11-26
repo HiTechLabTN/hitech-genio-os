@@ -13,13 +13,26 @@
 sudo mkdir -p /data/genio-os && sudo chown genio:genio /data/genio-os
 sudo -u genio git clone https://github.com/HiTechLabTN/hitech-genio-os.git /data/genio-os
 cd /data/genio-os
-sudo -u genio make install          # venv + المتطلّبات
+sudo -u genio make install          # venv + requirements.lock (نسخ مثبّتة + hashes)
 sudo -u genio make hooks            # حماية رسائل الكوميت
 sudo -u genio make test             # لازم يعدّي كامل
 ```
 
 `GENIO_DATA_DIR=/data/genio-os` هو نفس المجلّد: قاعدة `genio.db`، `workspace/`،
 `memory/`، `rag_docs/` يولّيو فيه.
+
+**الاعتماديات مقفولة:** `requirements.txt` فيه النيّة (`>=`)، و
+`requirements.lock` فيه النسخ الفعلية (`==`) مع hashes. `make install`،
+`install_genio_os.sh`، و CI كلّهم يعملو
+`pip install --require-hashes -r requirements.lock` (CI زادة
+`requirements-dev.lock`)، يعني نفس النسخ بالضبط في الـ CI و في venv متاع TN.
+
+بعد أي تعديل على `requirements*.txt`:
+
+```bash
+make lock        # pip-compile --generate-hashes → requirements.lock + requirements-dev.lock
+# راجع الفرق، جرّب make test، و كوميتي الزوز lock-ين مع التعديل
+```
 
 ## 2) الخدمة (systemd)
 

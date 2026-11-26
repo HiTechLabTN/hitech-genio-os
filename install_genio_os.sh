@@ -50,8 +50,8 @@ SERVICE_NAME="genio-os.service"
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # الكود اللي لازم ينسخ — ما فمّاش نسخة داخل السكريبت
-RUNTIME_PATHS=(core web requirements.txt config.json)
-OPTIONAL_PATHS=(scripts docs deployment pytest.ini requirements-dev.txt README.md Makefile)
+RUNTIME_PATHS=(core web requirements.txt requirements.lock config.json)
+OPTIONAL_PATHS=(scripts docs deployment pytest.ini requirements-dev.txt requirements-dev.lock README.md Makefile)
 
 step_header() {
     echo -e "\n${C_PURPLE}┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓${C_RESET}"
@@ -192,7 +192,9 @@ PY
 copy_path "core"
 copy_path "web"
 copy_path "requirements.txt"
+copy_path "requirements.lock"
 copy_path "requirements-dev.txt"
+copy_path "requirements-dev.lock"
 copy_path "pytest.ini"
 copy_path "scripts"
 copy_path "docs"
@@ -272,8 +274,9 @@ else
         info_msg "venv موجود"
     fi
     "${INSTALL_DIR}/venv/bin/python" -m pip install --quiet --upgrade pip
-    "${INSTALL_DIR}/venv/bin/python" -m pip install --quiet -r "${INSTALL_DIR}/requirements.txt"
-    ok_msg "المتطلّبات مثبّتة"
+    # نسخ مثبّتة + hashes: نفس اللي في CI بالضبط (تجديدها بـ make lock)
+    "${INSTALL_DIR}/venv/bin/python" -m pip install --quiet --require-hashes -r "${INSTALL_DIR}/requirements.lock"
+    ok_msg "المتطلّبات مثبّتة (requirements.lock)"
     # التحقّق من Cf-Access JWT يحتاج PyJWT + cryptography؛ كان ما تثبّتش،
     # المنصّة تخدم أما trust يرفض بـ verifier_unavailable — نبيّنوها توّا.
     if "${INSTALL_DIR}/venv/bin/python" -c "import jwt, cryptography" 2>/dev/null; then

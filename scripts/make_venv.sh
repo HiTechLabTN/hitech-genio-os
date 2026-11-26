@@ -20,7 +20,8 @@ if [ ! -x "$venv/bin/python" ]; then
 fi
 
 "$venv/bin/python" -m pip install --quiet --upgrade pip
-"$venv/bin/python" -m pip install --quiet -r requirements.txt -r requirements-dev.txt
+# نفس ما يثبّتو CI و TN بالحرف: نسخ مثبّتة + hashes (make lock)
+"$venv/bin/python" -m pip install --quiet --require-hashes -r requirements.lock -r requirements-dev.lock
 
 echo "✅ venv: $venv"
 "$venv/bin/python" -V

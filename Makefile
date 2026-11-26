@@ -9,11 +9,12 @@ VENV ?= $(shell sh scripts/venv_path.sh)
 GIO_HOST ?= 127.0.0.1
 GIO_PORT ?= 8099
 
-.PHONY: help venv install hooks run test verify-prod compile backup backups clean
+.PHONY: help venv install lock hooks run test verify-prod compile backup backups clean
 
 help:
 	@echo "make venv      — مسار الـ venv المستعمل ($(VENV))"
-	@echo "make install   — إنشاء venv + تثبيت المتطلّبات"
+	@echo "make install   — إنشاء venv + تثبيت المتطلّبات المثبّتة (requirements.lock)"
+	@echo "make lock      — تجديد requirements.lock و requirements-dev.lock (pip-compile + hashes)"
 	@echo "make hooks     — تفعيل .githooks/commit-msg (حماية هوية الكوميتات)"
 	@echo "make run       — تشغيل المنصّة محليًا على $(GIO_HOST):$(GIO_PORT)"
 	@echo "make test      — pytest (المجموعة كاملة)"
@@ -28,6 +29,12 @@ venv:
 
 install:
 	@PYTHON="$(PY)" sh scripts/make_venv.sh "$(VENV)"
+
+# بعد أي تعديل على requirements*.txt: نفس الأوامر، و نفس النسخ في CI و TN
+lock:
+	$(VENV)/bin/pip install --quiet "pip-tools>=7.4"
+	$(VENV)/bin/pip-compile --generate-hashes --no-strip-extras --output-file=requirements.lock requirements.txt
+	$(VENV)/bin/pip-compile --generate-hashes --no-strip-extras --output-file=requirements-dev.lock requirements-dev.txt
 
 hooks:
 	sh scripts/setup_githooks.sh
