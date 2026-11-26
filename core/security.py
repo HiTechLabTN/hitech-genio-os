@@ -106,8 +106,26 @@ def peer_host(request: Request) -> str:
     return (request.client.host if request.client else "") or ""
 
 
+def _address(host: str):
+    """عنوان ipaddress، و IPv4 مابّي على IPv6 (::ffff:172.17.0.2) يرجع IPv4.
+
+    uvicorn على `::` (dual-stack) يعطي الـ peer بالشكل المابّي، و بلا هالتوحيد
+    كل شبكة موثوقة تولّي مرفوضة كي يتحوّل السوكيت لتوّا.
+    """
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    if isinstance(address, ipaddress.IPv6Address):
+        return address.ipv4_mapped or address
+    return address
+
+
 def _is_loopback(host: str) -> bool:
-    return host in LOOPBACK_HOSTS or host.startswith("127.")
+    if host in LOOPBACK_HOSTS:
+        return True
+    address = _address(host)
+    return address is not None and address.is_loopback
 
 
 def _cidr_list(engine: Any, key: str) -> List[str]:
@@ -136,16 +154,17 @@ def cloudflare_evidence(request: Request) -> bool:
 
 
 def _matches(host: str, entries: List[str]) -> bool:
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
+    """مقارنة بادئة (CIDR) ماشي مساواة نصّية."""
+    address = _address(host)
+    if address is None:
         return False
     for entry in entries:
         try:
-            if address in ipaddress.ip_network(entry, strict=False):
-                return True
+            network = ipaddress.ip_network(entry, strict=False)
         except ValueError:
             continue
+        if address.version == network.version and address in network:
+            return True
     return False
 
 

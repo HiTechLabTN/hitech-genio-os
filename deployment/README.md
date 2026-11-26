@@ -124,6 +124,10 @@ CF-Connecting-IP / CF-Ray / CF-Visitor / True-Client-IP. أما X-Forwarded-For
 وحدو ما يعدّش دليل.
 ```
 
+العنوان IPv4 مابّي على IPv6 (`::ffff:172.17.0.2`، اللي يعطيه uvicorn كي يسمع
+على `::` dual-stack) يتحسب كي `172.17.0.2`: التوحيد في `core/security.py`
+(`_address`) قبل مطابقة الـ CIDR.
+
 هالهيدرات دليل على المرور بـ Cloudflare (`cloudflare_evidence`) و مصدر IP
 الحقيقي برك (`client_ip`) — ما تعطيش هوية دخول للمنصّة: الدخول يبقى
 بالإيميل/كلمة السر متاع جدول `users`، و الـ JWT ما يتخزّنش في سجل الـ audit.
