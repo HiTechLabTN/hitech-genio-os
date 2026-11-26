@@ -13,7 +13,14 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 # Les tests pilotent la sécurité par variables d'environnement : on part propre.
-for _var in ("GENIO_API_TOKEN", "GENIO_HOST", "GENIO_ENABLE_SHELL", "GENIO_ENABLE_UPDATE"):
+for _var in (
+    "GENIO_API_TOKEN",
+    "GENIO_HOST",
+    "GENIO_ENABLE_SHELL",
+    "GENIO_ENABLE_UPDATE",
+    "GENIO_CF_ACCESS_TEAM_DOMAIN",
+    "GENIO_CF_ACCESS_AUD",
+):
     os.environ.pop(_var, None)
 
 

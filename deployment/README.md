@@ -109,17 +109,43 @@ sudo chown -R genio: /data/genio-os     # يبدّل ملكية الداتا —
 ```
 الطلب مقبول كان:
   1) الـ peer = loopback (127.0.0.1/8، ::1) — cloudflared/nginx على نفس الجهاز
-  2) ولا الـ peer في security.trusted_networks و الطلب فيه هيدر Cloudflare.
-     الافتراضي: 127.0.0.1/8، ::1، 10.0.0.0/8، 172.16.0.0/12
+  2) ولا الـ peer في security.trusted_networks و الطلب جاي بهويّة Cloudflare
+     مثبتة. الافتراضي: 127.0.0.1/8، ::1، 10.0.0.0/8، 172.16.0.0/12
      (10.x و 172.16.x هوما اللي الـ tunnel/Docker يكلّمو منnem عادةً)
   3) ولا الـ peer في security.trusted_proxies (CIDR صريح كان تحب تقفل أكثر)
 
 شبكة خارج القائمة = 403 حتى لو الطلب فيه Cf-Access-Authenticated-User-Email
-ولا Cf-Access-Jwt-Assertion ولا Cf-Connecting-IP: الهيدرات ما تتصدّقش إلا
+ولا Cf-Access-Jwt-Assertion ولا Cf-Connecting-IP: الهويّة ما تتصدّقش إلا
 كي عنوان الـ TCP peer نفسو في القائمة. زيد شبكاتك من
 security.trusted_networks في config.json ولا من GENIO_TRUSTED_NETWORKS.
 
-هيدرات Cloudflare: Cf-Access-Authenticated-User-Email / Cf-Access-Jwt-Assertion /
+**توقيع Cf-Access-Jwt-Assertion (مستحسن، مفعّل بكلمة):** في
+`config.json` تحت `security`:
+
+```json
+"cloudflare_access": {
+  "team_domain": "hightechtn.cloudflareaccess.com",
+  "audience": [],
+  "jwks_url": ""
+}
+```
+
+- `team_domain` (ولا `GENIO_CF_ACCESS_TEAM_DOMAIN`): كي يتعمّر، وجود الهيدر
+  ما يعدّش كافي — لازم JWT موقّع من `https://<team>/cdn-cgi/access/certs`
+  (RS256 عبر JWKS، cache ساعة)، `iss` يطابق الـ team، و `exp` صالح (تسامح 30ث).
+  توكن مزيّف، منتهي، ولا `alg: none` ⇒ **403**.
+- `audience` (ولا `GENIO_CF_ACCESS_AUD`): قائمة AUD متاع تطبيق Access.
+  فارغة = ما نفحصوش الـ `aud` (التوقيع + `iss` يكفيو)؛ حطّها باش تقفل
+  على تطبيق واحد. تلقاها في Zero Trust → Access → Applications.
+- `jwks_url` فارغة = `https://<team>/cdn-cgi/access/certs`.
+- كان `team_domain` فارغ، الوضع القديم يبقى (وجود أي هيدر CF دليل) — للتوافق
+  مع نشرات قديمة، ماشي للإنترنت المفتوح.
+
+من بعد أي تعديل: `sudo systemctl restart genio-os`، و `GET /api/diag`
+لازم يعطي `"cf_jwt": "valid"` و `"cf_access_configured": true` على طلب
+حقيقي عبر الدومين، و `"bad_signature"`/`"expired"` كان التحقّق يرفض.
+
+هيدرات Cloudflare: Cf-Access-Jwt-Assertion / Cf-Access-Authenticated-User-Email /
 CF-Connecting-IP / CF-Ray / CF-Visitor / True-Client-IP. أما X-Forwarded-For
 وحدو ما يعدّش دليل.
 ```
@@ -129,8 +155,9 @@ CF-Connecting-IP / CF-Ray / CF-Visitor / True-Client-IP. أما X-Forwarded-For
 (`_address`) قبل مطابقة الـ CIDR.
 
 هالهيدرات دليل على المرور بـ Cloudflare (`cloudflare_evidence`) و مصدر IP
-الحقيقي برك (`client_ip`) — ما تعطيش هوية دخول للمنصّة: الدخول يبقى
-بالإيميل/كلمة السر متاع جدول `users`، و الـ JWT ما يتخزّنش في سجل الـ audit.
+الحقيقي برك (`client_ip`)؛ الـ JWT المصادق عليه يثبت المرور بـ Access، أما
+ما يعطيش جلسة متاع المنصّة: الدخول يبقى بالإيميل/كلمة السر متاع جدول `users`،
+و الـ JWT ما يتخزّنش في سجل الـ audit.
 
 `client_ip()` يقرا `CF-Connecting-IP` / `True-Client-IP` / `X-Forwarded-For`
 كان الـ peer **موثوق**: loopback، ولا peer داخل `security.trusted_networks`

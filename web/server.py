@@ -122,11 +122,14 @@ async def diag(request: Request):
 
     النتيجة: `peer` (عنوان الـ TCP peer)، `rule` (loopback /
     trusted_proxies / trusted_networks+cloudflare / blocked)، `client_ip`
-    اللي تتشدّ من الهيدرات، و `is_https`. مستثنى من بوّابة `/api` عن قصد:
+    اللي تتشدّ من الهيدرات، `is_https`، و `cf_jwt` (valid / expired /
+    bad_signature / missing / header_only …). مستثنى من بوّابة `/api` عن قصد:
     طلب مبلوكّي لازم يشوف السبب. قائمة الشبكات ما تتعرضش إلا ل peer موثوق.
     """
     rule = security.trust_reason(request, engine)
     trusted = rule != "blocked"
+    cf_access = security.cloudflare_access(engine)
+    cf_verdict = security.cloudflare_verdict(request, engine)
     body = {
         "ok": True,
         "trusted": trusted,
@@ -134,13 +137,21 @@ async def diag(request: Request):
         "peer": security.peer_host(request),
         "client_ip": proxy.client_ip(request),
         "is_https": proxy.is_https(request),
-        "cloudflare_evidence": security.cloudflare_evidence(request),
+        # valid / header_only / missing / expired / bad_signature / bad_audience / ...
+        "cf_jwt": cf_verdict,
+        "cf_access_configured": bool(cf_access["team_domain"]),
+        "cloudflare_evidence": cf_verdict == ("valid" if cf_access["team_domain"] else "header_only"),
         "cf_connecting_ip": request.headers.get("cf-connecting-ip") or None,
         "x_forwarded_for": request.headers.get("x-forwarded-for") or None,
     }
     if trusted:
         body["trusted_proxies"] = security.trusted_proxies(engine)
         body["trusted_networks"] = security.trusted_networks(engine)
+        body["cf_access"] = {
+            "team_domain": cf_access["team_domain"] or None,
+            "audience": cf_access["audience"],
+            "jwks_url": cf_access["jwks_url"] or None,
+        }
     return body
 
 

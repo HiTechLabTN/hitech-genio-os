@@ -4,7 +4,10 @@ Three guarantees, enforced in one place so they cannot drift from the API:
 
 1. ``/api/*`` answers only trusted peers — loopback, a peer inside
    ``security.trusted_proxies``, or a peer inside ``security.trusted_networks``
-   that carries Cloudflare evidence — unless an API token is configured.
+   that carries Cloudflare evidence. Once ``security.cloudflare_access``
+   names a team domain, evidence means a **verified** ``Cf-Access-Jwt-Assertion``
+   (JWKS signature + ``iss`` + ``aud`` + ``exp``), not the presence of a header.
+   An API token bypasses the peer check.
 2. A configured token must be presented (``X-Genio-Token``, ``Authorization:
    Bearer`` or ``?token=``), compared in constant time.
 3. Dangerous capabilities (``/api/shell``, ``/api/update/apply``) stay **off**
@@ -14,7 +17,7 @@ Three guarantees, enforced in one place so they cannot drift from the API:
 Environment always wins over ``config.json`` so a service unit can tighten a
 deployment without editing files: ``GENIO_API_TOKEN``, ``GENIO_HOST``,
 ``GENIO_TRUSTED_PROXIES``, ``GENIO_TRUSTED_NETWORKS``, ``GENIO_ENABLE_SHELL``,
-``GENIO_ENABLE_UPDATE``.
+``GENIO_ENABLE_UPDATE``, ``GENIO_CF_ACCESS_TEAM_DOMAIN``, ``GENIO_CF_ACCESS_AUD``.
 """
 
 from __future__ import annotations
@@ -23,8 +26,11 @@ import hmac
 import ipaddress
 import logging
 import os
+import time
 from typing import Any, Dict, List, Optional
 
+import jwt
+import requests
 from fastapi import HTTPException, Request, status
 
 TOKEN_ENV = "GENIO_API_TOKEN"
@@ -45,6 +51,18 @@ CLOUDFLARE_HEADERS = (
 )
 TOKEN_HEADER = "X-Genio-Token"
 TOKEN_QUERY = "token"
+CF_JWT_HEADER = "cf-access-jwt-assertion"
+
+# التحقّق من هويّة Cloudflare Access: مفاتيح JWKS تتخزّن ساعة، و انتهاء الصلاحية
+# يتسامح مع 30 ثانية فرق ساعة بين الـ edge و السيرفر.
+_JWKS_TTL = 3600
+_JWKS_TIMEOUT = 4.0
+_JWT_LEEWAY = 30
+_JWKS_CACHE: Dict[str, tuple[float, Dict[str, Any]]] = {}
+_CF_ACCESS_ENV = {
+    "GENIO_CF_ACCESS_TEAM_DOMAIN": "team_domain",
+    "GENIO_CF_ACCESS_AUD": "audience",
+}
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
 
@@ -147,8 +165,107 @@ def trusted_networks(engine: Any) -> List[str]:
     return _cidr_list(engine, "trusted_networks") or list(DEFAULT_TRUSTED_NETWORKS)
 
 
-def cloudflare_evidence(request: Request) -> bool:
-    """الطلب جاي عبر Cloudflare؟ (هيدر نشرو فيه CF، ماشي X-Forwarded-For)"""
+def cloudflare_access(engine: Any) -> Dict[str, Any]:
+    """إعدادات Cloudflare Access: team_domain / audience / jwks_url.
+
+    team_domain فارغ = الوضع القديم (وجود الهيدر كافي). كي يتعمّر، الهيدرات
+    وحدها ما تعاودش تكفي: لازم JWT موقّع من نفس الـ team.
+    """
+    block = dict(settings(engine).get("cloudflare_access") or {})
+    for env_key, setting in _CF_ACCESS_ENV.items():
+        if os.environ.get(env_key):
+            block[setting] = os.environ[env_key]
+    team = str(block.get("team_domain") or "").strip()
+    team = team.removeprefix("https://").removeprefix("http://").rstrip("/")
+    audience = block.get("audience") or []
+    if isinstance(audience, str):
+        audience = audience.replace("\n", ",").split(",")
+    block["team_domain"] = team
+    block["audience"] = [str(item).strip() for item in audience if str(item).strip()]
+    block["jwks_url"] = str(block.get("jwks_url") or "").strip() or (
+        f"https://{team}/cdn-cgi/access/certs" if team else ""
+    )
+    return block
+
+
+def _jwks(url: str) -> Dict[str, Any]:
+    """JWKS متاع الـ team، مع cache بالساعة. فشل الشبكة يطلع للـ caller."""
+    now = time.time()
+    cached = _JWKS_CACHE.get(url)
+    if cached and now - cached[0] < _JWKS_TTL:
+        return cached[1]
+    response = requests.get(url, timeout=_JWKS_TIMEOUT)
+    response.raise_for_status()
+    data = response.json()
+    _JWKS_CACHE[url] = (now, data)
+    return data
+
+
+def verify_cloudflare_jwt(request: Request, engine: Any) -> str:
+    """سبب قرار الهويّة: valid / missing / expired / bad_signature / ...
+
+    """
+    conf = cloudflare_access(engine)
+    if not conf["team_domain"]:
+        return "not_configured"
+    token = (request.headers.get(CF_JWT_HEADER) or "").strip()
+    if not token:
+        return "missing"
+    try:
+        header = jwt.get_unverified_header(token)
+    except jwt.PyJWTError:
+        return "malformed"
+    if header.get("alg") != "RS256":
+        return "bad_alg"
+    try:
+        keys = _jwks(conf["jwks_url"]).get("keys") or []
+    except Exception as exc:  # شبكة/JSON: نفشلو مقفولين، و نكتبو السبب
+        LOGGER.warning("cloudflare JWKS fetch failed (%s): %s", conf["jwks_url"], exc)
+        return "jwks_unavailable"
+    jwk = next((key for key in keys if key.get("kid") == header.get("kid")), None)
+    if jwk is None:
+        return "unknown_kid"
+    audience = conf["audience"]
+    try:
+        jwt.decode(
+            token,
+            jwt.PyJWK(jwk).key,
+            algorithms=["RS256"],
+            issuer=f"https://{conf['team_domain']}",
+            audience=audience or None,
+            leeway=_JWT_LEEWAY,
+            options={"verify_aud": bool(audience), "require": ["exp", "iat", "iss"]},
+        )
+    except jwt.ExpiredSignatureError:
+        return "expired"
+    except jwt.InvalidAudienceError:
+        return "bad_audience"
+    except jwt.InvalidIssuerError:
+        return "bad_issuer"
+    except jwt.InvalidSignatureError:
+        return "bad_signature"
+    except jwt.PyJWTError:
+        return "invalid"
+    return "valid"
+
+
+def cloudflare_verdict(request: Request, engine: Any) -> str:
+    """واش الهويّة متاع Cloudflare مثبتة، و علاش لا — للتشخيص."""
+    if not cloudflare_access(engine)["team_domain"]:
+        # الوضع القديم: وجود أي هيدر CF، بلا توقيع
+        present = any((request.headers.get(name) or "").strip() for name in CLOUDFLARE_HEADERS)
+        return "header_only" if present else "missing"
+    return verify_cloudflare_jwt(request, engine)
+
+
+def cloudflare_evidence(request: Request, engine: Any) -> bool:
+    """الطلب جاي عبر Cloudflare؟ (هيدر نشرو فيه CF، ماشي X-Forwarded-For)
+
+    كي `security.cloudflare_access.team_domain` مضبوط: JWT موقّع و صالح وحدو
+    هو الأثر — هيدر `Cf-Access-Jwt-Assertion` مزيّف ولا منتهي ما يعدّيش.
+    """
+    if cloudflare_access(engine)["team_domain"]:
+        return verify_cloudflare_jwt(request, engine) == "valid"
     return any((request.headers.get(name) or "").strip() for name in CLOUDFLARE_HEADERS)
 
 
@@ -183,7 +300,7 @@ def trust_reason(request: Request, engine: Any) -> str:
     if _matches(host, trusted_proxies(engine)):
         return "trusted_proxies"
     # peer من الإنترنت (حتى بـ Cf-Access / Cf-Connecting-IP) ما يتصدّقش
-    if cloudflare_evidence(request) and _matches(host, trusted_networks(engine)):
+    if cloudflare_evidence(request, engine) and _matches(host, trusted_networks(engine)):
         return "trusted_networks+cloudflare"
     return "blocked"
 
@@ -216,11 +333,12 @@ def check_api_access(request: Request, engine: Any) -> None:
         return
     if not client_is_trusted(request, engine):
         peer = peer_host(request) or "?"
-        cf_headers = cloudflare_evidence(request)
+        cf_headers = cloudflare_evidence(request, engine)
+        cf_verdict = cloudflare_verdict(request, engine)
         LOGGER.warning(
-            "blocked /api request from untrusted peer %s (cf_headers=%s, xff=%s, path=%s)",
+            "blocked /api request from untrusted peer %s (cf=%s, xff=%s, path=%s)",
             peer,
-            cf_headers,
+            cf_verdict,
             (request.headers.get("x-forwarded-for") or "") or "-",
             request.url.path,
         )
@@ -228,7 +346,7 @@ def check_api_access(request: Request, engine: Any) -> None:
             status_code=status.HTTP_403_FORBIDDEN,
             detail=(
                 f"API is not reachable from this address (peer {peer}, "
-                f"cloudflare headers: {'yes' if cf_headers else 'no'}). "
+                f"cloudflare identity: {cf_verdict}). "
                 "Traffic must come from loopback, from an internal network or "
                 "security.trusted_networks with Cloudflare headers, or from "
                 "security.trusted_proxies. Otherwise set security.api_token "
