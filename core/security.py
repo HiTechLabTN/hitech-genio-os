@@ -23,7 +23,7 @@ import hmac
 import ipaddress
 import logging
 import os
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException, Request, status
 
@@ -106,11 +106,10 @@ def peer_host(request: Request) -> str:
     return (request.client.host if request.client else "") or ""
 
 
-def _address(host: str):
-    """عنوان ipaddress، و IPv4 مابّي على IPv6 (::ffff:172.17.0.2) يرجع IPv4.
+def _address(host: str) -> Optional[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    """عنوان ipaddress، و IPv4 مابّي (::ffff:172.17.0.2، uvicorn على `::`) يرجع IPv4.
 
-    uvicorn على `::` (dual-stack) يعطي الـ peer بالشكل المابّي، و بلا هالتوحيد
-    كل شبكة موثوقة تولّي مرفوضة كي يتحوّل السوكيت لتوّا.
+    بلا هالتوحيد، dual-stack listener يعطي الـ peer بشكل ما يطابقش حتّى شبكة v4.
     """
     try:
         address = ipaddress.ip_address(host)
@@ -160,11 +159,11 @@ def _matches(host: str, entries: List[str]) -> bool:
         return False
     for entry in entries:
         try:
-            network = ipaddress.ip_network(entry, strict=False)
+            # عائلة مختلفة ⇒ False وحدها، فما فمّاش حاجة لفحص version
+            if address in ipaddress.ip_network(entry, strict=False):
+                return True
         except ValueError:
             continue
-        if address.version == network.version and address in network:
-            return True
     return False
 
 

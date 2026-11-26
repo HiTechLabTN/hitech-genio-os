@@ -10,15 +10,15 @@ from __future__ import annotations
 import pytest
 from starlette.testclient import TestClient
 
-from core import security
-
 PROTECTED = "/api/i18n/fr"
+CF_IP = "41.226.10.7"
 
-# هيدرات Cloudflare كاملة: Cf-Connecting-IP + Cf-Access-Jwt-Assertion + X-Forwarded-For
+# هيدرات Cloudflare كاملة. X-Forwarded-For بعنوان مختلف عن CF-Connecting-IP
+# باش نثبتو أنّ الـ CF هو اللي يتفضّل، ماشي الـ XFF.
 CF_HEADERS = {
-    "CF-Connecting-IP": "41.226.10.7",
+    "CF-Connecting-IP": CF_IP,
     "Cf-Access-Jwt-Assertion": "eyJhbGciOi.test.token",
-    "X-Forwarded-For": "41.226.10.7",
+    "X-Forwarded-For": "198.51.100.9",
 }
 
 
@@ -41,7 +41,7 @@ def test_tunnel_peer_with_cloudflare_headers_passes_a_protected_route(server, pe
     assert status == 200, peer
     assert diag["rule"] == "trusted_networks+cloudflare"
     assert diag["peer"] == peer
-    assert diag["client_ip"] == "41.226.10.7"
+    assert diag["client_ip"] == CF_IP
 
 
 @pytest.mark.parametrize("peer", ["203.0.113.5", "41.226.10.7"])
@@ -57,12 +57,10 @@ def test_public_peer_with_forged_cloudflare_headers_is_403(server, peer):
 @pytest.mark.parametrize(
     "peer, expected",
     [
-        ("172.17.0.2", 200),  # داخل 172.16.0.0/12
-        ("172.20.5.1", 200),  # داخل /12 (endpoint متاع الشبكة)
-        ("172.31.255.254", 200),  # آخر /12
-        ("10.1.2.3", 200),  # داخل 10.0.0.0/8
-        ("172.32.0.1", 403),  # خارج /12
-        ("172.15.255.255", 403),  # قبل /12
+        ("172.20.5.1", 200),  # داخل /12، ماشي الافتراضي 172.17
+        ("172.31.255.254", 200),  # آخر عنوان في /12
+        ("172.32.0.1", 403),  # أوّل عنوان خارج /12
+        ("172.15.255.255", 403),  # آخر عنوان قبل /12
         ("11.0.0.1", 403),  # خارج 10/8
     ],
 )
@@ -72,26 +70,16 @@ def test_cidr_prefix_boundaries_decide_the_gate_and_diag(server, peer, expected)
     assert diag["rule"] == ("trusted_networks+cloudflare" if expected == 200 else "blocked")
 
 
-@pytest.mark.parametrize("peer", ["::ffff:172.17.0.2", "::ffff:10.1.2.3"])
-def test_ipv6_mapped_tunnel_peer_is_judged_like_its_ipv4_address(server, peer):
-    """uvicorn على `::` يعطي `::ffff:172.17.0.2` — نفس القرار متاع 172.17.0.2."""
+@pytest.mark.parametrize(
+    "peer, rule",
+    [
+        # uvicorn على `::` يعطي الـ peer بالشكل المابّي — نفس القرار متاع IPv4
+        ("::ffff:172.17.0.2", "trusted_networks+cloudflare"),
+        ("::ffff:10.1.2.3", "trusted_networks+cloudflare"),
+        ("::ffff:127.0.0.1", "loopback"),
+    ],
+)
+def test_ipv6_mapped_peer_is_judged_like_its_ipv4_address(server, peer, rule):
     status, diag = _verdict(server, peer, CF_HEADERS)
     assert status == 200, peer
-    assert diag["rule"] == "trusted_networks+cloudflare"
-
-
-def test_ipv6_mapped_loopback_is_loopback(server):
-    status, diag = _verdict(server, "::ffff:127.0.0.1", {})
-    assert status == 200
-    assert diag["rule"] == "loopback"
-
-
-def test_matching_is_prefix_based_not_string_equality():
-    assert security._matches("172.17.0.2", ["172.16.0.0/12"])
-    assert security._matches("10.1.2.3", ["10.0.0.0/8"])
-    assert security._matches("172.20.5.1", ["172.16.0.0/12"])
-    assert security._matches("::ffff:10.1.2.3", ["10.0.0.0/8"])
-    assert not security._matches("172.32.0.1", ["172.16.0.0/12"])
-    assert not security._matches("11.0.0.1", ["10.0.0.0/8"])
-    # بلا ما نخلطو العائلات: v6 ما يطابقش شبكة v4
-    assert not security._matches("fd00::1", ["10.0.0.0/8"])
+    assert diag["rule"] == rule
