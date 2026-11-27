@@ -360,6 +360,19 @@ def supplied_token(request: Request) -> str:
     return supplied
 
 
+def access_gate(request: Request, engine: Any) -> str:
+    """الحكم النهائي متاع `/api/*`: trust / token / blocked.
+
+    نفس منطق `check_api_access` بالحرف: كان `api_token` معمّر، التوكن وحدو هو
+    البوّابة (و الثقة ما تتسألش)؛ كان فارغ، الثقة هي البوّابة. "blocked" يعني
+    الطلب يتمنّع (401 كان التوكن مفعّل و غايب/غالط، 403 كان الـ peer غير موثوق).
+    """
+    token = api_token(engine)
+    if token:
+        return "token" if hmac.compare_digest(supplied_token(request), token) else "blocked"
+    return "trust" if client_is_trusted(request, engine) else "blocked"
+
+
 def check_api_access(request: Request, engine: Any) -> None:
     """Raise 401/403 when the caller may not touch ``/api/*``."""
     token = api_token(engine)

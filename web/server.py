@@ -122,17 +122,23 @@ async def diag(request: Request):
 
     النتيجة: `peer` (عنوان الـ TCP peer)، `rule` (loopback /
     trusted_proxies / trusted_networks+cloudflare / blocked)، `client_ip`
-    اللي تتشدّ من الهيدرات، `is_https`، و `cf_jwt` (valid / expired /
-    bad_signature / missing / header_only …). مستثنى من بوّابة `/api` عن قصد:
-    طلب مبلوكّي لازم يشوف السبب. قائمة الشبكات ما تتعرضش إلا ل peer موثوق.
+    اللي تتشدّ من الهيدرات، `is_https`، `cf_jwt` (valid / expired /
+    bad_signature / missing / header_only …)، و `gate` (trust / token / blocked)
+    = الحكم الفعلي متاع البوّابة: trust و token يعدّيو، blocked يتمنّع.
+    مستثنى من بوّابة `/api` عن قصد: طلب مبلوكّي لازم يشوف السبب. قائمة الشبكات
+    ما تتعرضش إلا ل peer موثوق.
     """
     rule = security.trust_reason(request, engine)
     trusted = rule != "blocked"
+    gate = security.access_gate(request, engine)
     cf_access = security.cloudflare_access(engine)
     cf_verdict = security.cloudflare_verdict(request, engine)
     body = {
         "ok": True,
         "trusted": trusted,
+        # نفس حكم البوّابة: "blocked" = /api يرجّع 401/403، غير هكّا يعدّي
+        "gate": gate,
+        "allowed": gate != "blocked",
         "rule": rule,
         "peer": security.peer_host(request),
         "client_ip": proxy.client_ip(request),
