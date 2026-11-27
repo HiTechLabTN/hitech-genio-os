@@ -85,8 +85,9 @@ def _verdict(server, peer: str, token: str | None):
     return protected.status_code, diag
 
 
-def test_valid_jwt_from_a_tunnel_peer_passes(server, cf):
-    status, diag = _verdict(server, "172.17.0.2", _token(cf))
+@pytest.mark.parametrize("peer", ["172.17.0.2", "10.0.0.5"])
+def test_valid_jwt_from_a_tunnel_peer_passes(server, cf, peer):
+    status, diag = _verdict(server, peer, _token(cf))
     assert status == 200
     assert diag["rule"] == "trusted_networks+cloudflare"
     assert diag["cf_jwt"] == "valid"
@@ -94,17 +95,19 @@ def test_valid_jwt_from_a_tunnel_peer_passes(server, cf):
     assert diag["cf_access"]["team_domain"] == TEAM
 
 
-def test_forged_signature_is_403_even_from_a_tunnel_peer(server, cf):
+@pytest.mark.parametrize("peer", ["172.17.0.2", "10.0.0.5"])
+def test_forged_signature_is_403_even_from_a_tunnel_peer(server, cf, peer):
     """توقيع متاع مفتاح آخر بنفس kid: الهيدر موجود أما الهويّة مزيّفة."""
     other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    status, diag = _verdict(server, "172.17.0.2", _token(other))
+    status, diag = _verdict(server, peer, _token(other))
     assert status == 403
     assert diag["rule"] == "blocked"
     assert diag["cf_jwt"] == "bad_signature"
 
 
-def test_expired_jwt_is_403(server, cf):
-    status, diag = _verdict(server, "10.0.0.5", _token(cf, exp=int(time.time()) - 120))
+@pytest.mark.parametrize("peer", ["172.17.0.2", "10.0.0.5"])
+def test_expired_jwt_is_403(server, cf, peer):
+    status, diag = _verdict(server, peer, _token(cf, exp=int(time.time()) - 120))
     assert status == 403
     assert diag["cf_jwt"] == "expired"
 
