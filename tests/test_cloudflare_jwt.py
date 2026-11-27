@@ -112,14 +112,16 @@ def test_expired_jwt_is_403(server, cf, peer):
     assert diag["cf_jwt"] == "expired"
 
 
-def test_wrong_audience_is_403(server, cf):
-    status, diag = _verdict(server, "10.0.0.5", _token(cf, aud=["another-app"]))
+@pytest.mark.parametrize("peer", ["172.17.0.2", "10.0.0.5"])
+def test_wrong_audience_is_403(server, cf, peer):
+    status, diag = _verdict(server, peer, _token(cf, aud=["another-app"]))
     assert status == 403
     assert diag["cf_jwt"] == "bad_audience"
 
 
-def test_wrong_issuer_is_403(server, cf):
-    status, diag = _verdict(server, "10.0.0.5", _token(cf, iss="https://evil.cloudflareaccess.com"))
+@pytest.mark.parametrize("peer", ["172.17.0.2", "10.0.0.5"])
+def test_wrong_issuer_is_403(server, cf, peer):
+    status, diag = _verdict(server, peer, _token(cf, iss="https://evil.cloudflareaccess.com"))
     assert status == 403
     assert diag["cf_jwt"] == "bad_issuer"
 
