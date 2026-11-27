@@ -200,3 +200,23 @@ def test_env_audience_is_enforced_on_the_tunnel(server, monkeypatch, signing_key
     denied = client.get(PROTECTED, headers={"Cf-Access-Jwt-Assertion": other})
     assert denied.status_code == 403, denied.text
     assert "bad_audience" in denied.json()["error"]
+
+
+# ---------------------------------------------------------------------------
+# النشر: الـ env لازم يوصل للخدمة عبر EnvironmentFile
+# ---------------------------------------------------------------------------
+def test_the_unit_file_loads_the_cf_access_env_file():
+    """`deployment/genio-os.service` يقرا `/etc/genio-os/genio.env`.
+
+    بلا هالسطر، `GENIO_CF_ACCESS_AUD` (و أي إعداد في الملف المحمي) ما يوصلش
+    للعملية، و التحقّق يرجع للـ `config.json` بلا ما يبان شي في الشجرة.
+    """
+    unit = (ROOT / "deployment" / "genio-os.service").read_text(encoding="utf-8")
+    directives = [
+        line.strip()
+        for line in unit.splitlines()
+        if line.strip().startswith("EnvironmentFile=")
+    ]
+    assert directives, "genio-os.service بلا EnvironmentFile: genio.env ما يتقراش"
+    paths = [directive.split("=", 1)[1].strip().lstrip("-") for directive in directives]
+    assert "/etc/genio-os/genio.env" in paths, paths

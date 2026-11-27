@@ -9,7 +9,8 @@
 from __future__ import annotations
 
 import pytest
-from starlette.testclient import TestClient
+
+from conftest import api_client
 
 PROTECTED = "/api/i18n/fr"
 TOKEN = "s3cret-gateway-token"
@@ -32,17 +33,13 @@ CF_HEADERS = {
 }
 
 
-def _client(server, peer: str) -> TestClient:
-    return TestClient(server.app, client=(peer, 50000))
-
-
 def _verdict(server, peer: str, token: str | None = None):
     """حكم البوّابة على route محمي + حكم الـ diag لنفس الطلب بالضبط."""
     headers = dict(CF_HEADERS)
     if token:
         headers["X-Genio-Token"] = token
-    protected = _client(server, peer).get(PROTECTED, headers=headers)
-    diag = _client(server, peer).get("/api/diag", headers=headers)
+    protected = api_client(server, peer).get(PROTECTED, headers=headers)
+    diag = api_client(server, peer).get("/api/diag", headers=headers)
     assert diag.status_code == 200, diag.text
     body = diag.json()
     # التناسب اللي كان مكسور: الـ diag و الـ gateway نفس الحكم

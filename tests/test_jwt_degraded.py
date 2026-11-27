@@ -15,17 +15,12 @@ import sys
 import textwrap
 from pathlib import Path
 
-from starlette.testclient import TestClient
-
+from conftest import api_client
 from core import security
 
 ROOT = Path(__file__).resolve().parent.parent
 TEAM = "degraded.cloudflareaccess.com"
 PROTECTED = "/api/i18n/fr"
-
-
-def _client(server, peer: str) -> TestClient:
-    return TestClient(server.app, client=(peer, 50000))
 
 
 def _configure(server, monkeypatch, team: str = TEAM) -> None:
@@ -56,14 +51,14 @@ def test_missing_verifier_boots_diag_and_denies_the_tunnel_peer(server, monkeypa
     _configure(server, monkeypatch)
     monkeypatch.setattr(security, "jwt", None)
 
-    diag = _client(server, "172.17.0.2").get(
+    diag = api_client(server, "172.17.0.2").get(
         "/api/diag", headers={"Cf-Access-Jwt-Assertion": _unsigned_token()}
     )
     assert diag.status_code == 200
     assert diag.json()["cf_jwt"] == "verifier_unavailable"
     assert diag.json()["rule"] == "blocked"
 
-    protected = _client(server, "172.17.0.2").get(
+    protected = api_client(server, "172.17.0.2").get(
         PROTECTED, headers={"Cf-Access-Jwt-Assertion": _unsigned_token()}
     )
     assert protected.status_code == 403
@@ -73,13 +68,13 @@ def test_missing_verifier_boots_diag_and_denies_the_tunnel_peer(server, monkeypa
 def test_missing_verifier_keeps_loopback_working(server, monkeypatch):
     _configure(server, monkeypatch)
     monkeypatch.setattr(security, "jwt", None)
-    assert _client(server, "127.0.0.1").get(PROTECTED).status_code == 200
+    assert api_client(server, "127.0.0.1").get(PROTECTED).status_code == 200
 
 
 def test_missing_verifier_does_not_change_the_empty_team_domain_path(server, monkeypatch):
     _configure(server, monkeypatch, team="")
     monkeypatch.setattr(security, "jwt", None)
-    client = _client(server, "172.17.0.2")
+    client = api_client(server, "172.17.0.2")
     response = client.get(PROTECTED, headers={"CF-Connecting-IP": "41.226.10.7"})
     assert response.status_code == 200
     diag = client.get("/api/diag", headers={"CF-Connecting-IP": "41.226.10.7"}).json()
@@ -94,12 +89,12 @@ def test_unreachable_jwks_is_a_visible_denial(server, monkeypatch):
         raise OSError("no route to host")
 
     monkeypatch.setattr(security, "_jwks", boom)
-    status = _client(server, "10.0.0.5").get(
+    status = api_client(server, "10.0.0.5").get(
         PROTECTED, headers={"Cf-Access-Jwt-Assertion": _unsigned_token()}
     )
     assert status.status_code == 403
     assert "jwks_unavailable" in status.json()["error"]
-    diag = _client(server, "10.0.0.5").get(
+    diag = api_client(server, "10.0.0.5").get(
         "/api/diag", headers={"Cf-Access-Jwt-Assertion": _unsigned_token()}
     )
     assert diag.status_code == 200

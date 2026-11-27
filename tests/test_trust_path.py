@@ -8,7 +8,8 @@
 from __future__ import annotations
 
 import pytest
-from starlette.testclient import TestClient
+
+from conftest import api_client
 
 PROTECTED = "/api/i18n/fr"
 CF_IP = "41.226.10.7"
@@ -28,14 +29,10 @@ CF_HEADERS = {
 }
 
 
-def _client(server, peer: str) -> TestClient:
-    return TestClient(server.app, client=(peer, 50000))
-
-
 def _verdict(server, peer: str, headers: dict):
     """قرار البوّابة على route محمي + قاعدة `/api/diag` لنفس الطلب بالضبط."""
-    protected = _client(server, peer).get(PROTECTED, headers=headers)
-    diag = _client(server, peer).get("/api/diag", headers=headers).json()
+    protected = api_client(server, peer).get(PROTECTED, headers=headers)
+    diag = api_client(server, peer).get("/api/diag", headers=headers).json()
     # ما فمّاش مسار ثاني: نفس الطلب = نفس الحكم
     assert diag["trusted"] is (protected.status_code == 200), (peer, diag, protected.status_code)
     return protected.status_code, diag

@@ -11,8 +11,8 @@ import json
 from pathlib import Path
 
 import pytest
-from starlette.testclient import TestClient
 
+from conftest import api_client
 from core import security
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -22,10 +22,6 @@ ROOT = Path(__file__).resolve().parent.parent
 def _header_only_trust(legacy_header_trust):
     """هالملف يختبر قاعدة الشبكة + الهيدرات في الوضع header_only."""
     return legacy_header_trust
-
-
-def _client(server, peer: str, port: int = 50000) -> TestClient:
-    return TestClient(server.app, client=(peer, port))
 
 
 def test_config_ships_with_no_trusted_proxies():
@@ -50,7 +46,7 @@ def test_default_networks_apply_when_config_is_silent(server, monkeypatch):
 
 
 def test_unknown_peer_is_rejected_with_an_actionable_message(server):
-    client = _client(server, "203.0.113.5")
+    client = api_client(server, "203.0.113.5")
     response = client.get("/api/i18n/fr")
     assert response.status_code == 403
     error = response.json()["error"]
@@ -60,7 +56,7 @@ def test_unknown_peer_is_rejected_with_an_actionable_message(server):
 
 def test_proxy_cidr_is_allowed_when_configured(server, monkeypatch):
     monkeypatch.setenv("GENIO_TRUSTED_PROXIES", "172.17.0.0/16")
-    client = _client(server, "172.17.0.2")
+    client = api_client(server, "172.17.0.2")
     response = client.get("/api/i18n/fr")
     assert response.status_code == 200
     assert response.json()["dir"] == "ltr"
@@ -68,23 +64,23 @@ def test_proxy_cidr_is_allowed_when_configured(server, monkeypatch):
 
 def test_cidr_does_not_widen_to_other_networks(server, monkeypatch):
     monkeypatch.setenv("GENIO_TRUSTED_PROXIES", "172.17.0.0/16")
-    outsider = _client(server, "203.0.113.5")
+    outsider = api_client(server, "203.0.113.5")
     assert outsider.get("/api/i18n/fr").status_code == 403
 
 
 def test_ipv6_default_loopback_still_works(server):
-    client = _client(server, "::1")
+    client = api_client(server, "::1")
     assert client.get("/api/i18n/ar-TN").status_code == 200
 
 
 def test_loopback_is_always_trusted(server):
-    client = _client(server, "127.0.0.1")
+    client = api_client(server, "127.0.0.1")
     assert client.get("/api/i18n/en").status_code == 200
 
 
 def test_tunnel_peer_from_10_x_with_access_jwt_is_allowed(server):
     """Cf-Access-Jwt-Assertion كافي كأثر (بلا ما نعرفو الـ CIDR بالضبط)."""
-    client = _client(server, "10.0.0.5")
+    client = api_client(server, "10.0.0.5")
     response = client.get(
         "/api/i18n/ar-TN", headers={"Cf-Access-Jwt-Assertion": "eyJhbGciOi.test.token"}
     )
@@ -95,14 +91,14 @@ def test_tunnel_peer_from_10_x_with_access_jwt_is_allowed(server):
 @pytest.mark.parametrize("peer", ["172.16.0.2", "172.31.255.254", "10.0.0.5", "10.255.1.2"])
 def test_trusted_network_peer_with_cloudflare_headers_is_allowed(server, peer):
     """الشبكات الافتراضية (10/8، 172.16/12) + هيدر CF ⇒ يعدّي."""
-    response = _client(server, peer).get("/api/i18n/fr", headers={"CF-Connecting-IP": "41.226.10.7"})
+    response = api_client(server, peer).get("/api/i18n/fr", headers={"CF-Connecting-IP": "41.226.10.7"})
     assert response.status_code == 200, peer
 
 
 @pytest.mark.parametrize("peer", ["192.168.0.113", "100.64.1.2", "169.254.1.1", "fd00::1", "fe80::1"])
 def test_networks_outside_the_default_list_stay_blocked(server, peer):
     """ما عادش فمّا trust ضمني: الشبكة لازم تكون مصرّح بيها في الإعدادات."""
-    response = _client(server, peer).get("/api/i18n/fr", headers={"CF-Connecting-IP": "41.226.10.7"})
+    response = api_client(server, peer).get("/api/i18n/fr", headers={"CF-Connecting-IP": "41.226.10.7"})
     assert response.status_code == 403, peer
 
 
@@ -118,30 +114,30 @@ def test_trusted_networks_come_from_the_config_not_from_the_code(server, monkeyp
     headers = {"CF-Connecting-IP": "41.226.10.7"}
 
     # شبكة من الإعدادات ⇒ مقبولة
-    assert _client(server, "192.168.5.9").get("/api/i18n/fr", headers=headers).status_code == 200
+    assert api_client(server, "192.168.5.9").get("/api/i18n/fr", headers=headers).status_code == 200
     # 172.17.0.2 كان في الافتراضي، أما الإعدادات ما فيهاش ⇒ مرفوض
-    assert _client(server, "172.17.0.2").get("/api/i18n/fr", headers=headers).status_code == 403
+    assert api_client(server, "172.17.0.2").get("/api/i18n/fr", headers=headers).status_code == 403
 
 
 def test_trusted_networks_are_configurable(server, monkeypatch):
     monkeypatch.setenv(
         "GENIO_TRUSTED_NETWORKS", "127.0.0.1/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.5.0/24"
     )
-    response = _client(server, "192.168.5.9").get(
+    response = api_client(server, "192.168.5.9").get(
         "/api/i18n/fr", headers={"CF-Connecting-IP": "41.226.10.7"}
     )
     assert response.status_code == 200
 
 
 def test_forwarded_for_alone_is_not_cloudflare_evidence(server):
-    client = _client(server, "172.17.0.2")
+    client = api_client(server, "172.17.0.2")
     response = client.get("/api/i18n/fr", headers={"X-Forwarded-For": "41.226.10.7"})
     assert response.status_code == 403
 
 
 def test_internet_peer_with_forged_cloudflare_headers_is_blocked(server):
     """طلب من الإنترنت ما يولي موثوق حتى لو زيّد هيدرات CF."""
-    client = _client(server, "203.0.113.5")
+    client = api_client(server, "203.0.113.5")
     response = client.get(
         "/api/i18n/fr",
         headers={"CF-Connecting-IP": "127.0.0.1", "CF-Ray": "85abc", "Cf-Access-Jwt-Assertion": "x"},
@@ -152,7 +148,7 @@ def test_internet_peer_with_forged_cloudflare_headers_is_blocked(server):
 
 def test_diag_shows_the_rule_that_let_the_peer_in(server):
     """دياغنوستيك: نفس الـ peer، و أي قاعدة حلّت الثقة، و IP اللي تتشدّ."""
-    response = _client(server, "172.17.0.2").get(
+    response = api_client(server, "172.17.0.2").get(
         "/api/diag", headers={"CF-Connecting-IP": "41.226.10.7"}
     )
     assert response.status_code == 200
@@ -170,12 +166,12 @@ def test_diag_shows_the_rule_that_let_the_peer_in(server):
 def test_diag_names_loopback_and_configured_proxy_cidrs(server, monkeypatch, peer, env, expected):
     if env:
         monkeypatch.setenv("GENIO_TRUSTED_PROXIES", env)
-    assert _client(server, peer).get("/api/diag").json()["rule"] == expected
+    assert api_client(server, peer).get("/api/diag").json()["rule"] == expected
 
 
 def test_diag_answers_a_blocked_peer_without_leaking_the_networks(server):
     """الـ peer المبلوكّي يشوف السبب (200) بدل 403 — أما بلا قائمة الشبكات."""
-    response = _client(server, "203.0.113.5").get(
+    response = api_client(server, "203.0.113.5").get(
         "/api/diag", headers={"CF-Connecting-IP": "127.0.0.1"}
     )
     assert response.status_code == 200

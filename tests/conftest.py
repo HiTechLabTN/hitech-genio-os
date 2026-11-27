@@ -72,11 +72,11 @@ def jwt_token(key, *, team: str, audience, kid: str, **overrides) -> str:
     return pyjwt.encode(claims, key, algorithm="RS256", headers={"kid": kid})
 
 
-def api_client(server, peer: str):
-    """TestClient بعنوان peer محدّد: loopback، tunnel ولا الإنترنت."""
+def api_client(server, peer: str = "127.0.0.1", port: int = 50000):
+    """TestClient بعنوان peer و منفذ محدّدين: loopback، tunnel ولا الإنترنت."""
     from starlette.testclient import TestClient
 
-    return TestClient(server.app, client=(peer, 50000))
+    return TestClient(server.app, client=(peer, port))
 
 
 def reset_jwks_cache() -> None:

@@ -5,13 +5,9 @@
 
 from __future__ import annotations
 
-from starlette.testclient import TestClient
+from conftest import api_client
 
 PASSWORD = "genio-test-pass"
-
-
-def _client(server, host="127.0.0.1"):
-    return TestClient(server.app, client=(host, 50000))
 
 
 def _bootstrap(client, email="owner@hitech.tn", password=PASSWORD):
@@ -34,7 +30,7 @@ def _create_member(owner_client, email, role="member", password=PASSWORD):
 
 
 def test_bootstrap_creates_owner_once(server):
-    client = _client(server)
+    client = api_client(server)
     response = _bootstrap(client)
     assert response.status_code == 200, response.text
     body = response.json()
@@ -42,29 +38,29 @@ def test_bootstrap_creates_owner_once(server):
     assert body["role_label"] == "المالك"
     assert body["csrf"]
 
-    again = _bootstrap(_client(server), email="second@hitech.tn")
+    again = _bootstrap(api_client(server), email="second@hitech.tn")
     assert again.status_code == 409
 
 
 def test_short_password_is_rejected(server):
-    response = _bootstrap(_client(server), password="short")
+    response = _bootstrap(api_client(server), password="short")
     assert response.status_code == 400
     assert "8" in response.json()["error"]
 
 
 def test_session_is_required_once_accounts_exist(server):
-    _bootstrap(_client(server))
+    _bootstrap(api_client(server))
 
-    anonymous = _client(server)
+    anonymous = api_client(server)
     assert anonymous.get("/api/me").status_code == 401
     assert anonymous.get("/api/status").status_code == 401
     assert anonymous.post("/api/file/read", json={"path": "config.json"}).status_code == 401
 
 
 def test_login_and_me(server):
-    _bootstrap(_client(server))
+    _bootstrap(api_client(server))
 
-    client = _client(server)
+    client = api_client(server)
     assert _login(client, "owner@hitech.tn", "wrong-password").status_code == 401
 
     response = _login(client, "owner@hitech.tn")
@@ -78,7 +74,7 @@ def test_login_and_me(server):
 
 
 def test_logout_clears_session(server):
-    client = _client(server)
+    client = api_client(server)
     client.csrf = _bootstrap(client).json()["csrf"]
     assert client.get("/api/me").status_code == 200
 
@@ -89,7 +85,7 @@ def test_logout_clears_session(server):
 
 
 def test_mutations_require_csrf(server):
-    client = _client(server)
+    client = api_client(server)
     response = _bootstrap(client)
     csrf = response.json()["csrf"]
 
@@ -106,7 +102,7 @@ def test_mutations_require_csrf(server):
 
 
 def test_two_users_do_not_see_each_other(server):
-    owner = _client(server)
+    owner = api_client(server)
     csrf = _bootstrap(owner).json()["csrf"]
     owner.csrf = csrf
     assert _create_member(owner, "member@hitech.tn").status_code == 200
@@ -117,7 +113,7 @@ def test_two_users_do_not_see_each_other(server):
         headers={"X-Genio-CSRF": csrf},
     )
 
-    member = _client(server)
+    member = api_client(server)
     member.csrf = _login(member, "member@hitech.tn").json()["csrf"]
 
     files = member.get("/api/status").json()["files"]
@@ -133,12 +129,12 @@ def test_two_users_do_not_see_each_other(server):
 
 
 def test_admin_sees_all_users_but_viewer_does_not(server):
-    owner = _client(server)
+    owner = api_client(server)
     owner.csrf = _bootstrap(owner).json()["csrf"]
     _create_member(owner, "admin@hitech.tn", role="admin")
     _create_member(owner, "viewer@hitech.tn", role="viewer")
 
-    admin = _client(server)
+    admin = api_client(server)
     admin.csrf = _login(admin, "admin@hitech.tn").json()["csrf"]
     users = admin.get("/api/admin/users").json()["users"]
     assert {u["email"] for u in users} == {
@@ -147,17 +143,17 @@ def test_admin_sees_all_users_but_viewer_does_not(server):
         "viewer@hitech.tn",
     }
 
-    viewer = _client(server)
+    viewer = api_client(server)
     viewer.csrf = _login(viewer, "viewer@hitech.tn").json()["csrf"]
     assert viewer.get("/api/admin/users").status_code == 403
 
 
 def test_only_owner_changes_roles(server):
-    owner = _client(server)
+    owner = api_client(server)
     owner.csrf = _bootstrap(owner).json()["csrf"]
     _create_member(owner, "admin@hitech.tn", role="admin")
 
-    admin = _client(server)
+    admin = api_client(server)
     admin.csrf = _login(admin, "admin@hitech.tn").json()["csrf"]
     owner_id = owner.get("/api/me").json()["user"]["id"]
 
@@ -178,13 +174,13 @@ def test_only_owner_changes_roles(server):
 
 
 def test_status_gate_drives_the_ui(server):
-    anonymous = _client(server)
+    anonymous = api_client(server)
     fresh = anonymous.get("/api/auth/status").json()
     assert fresh["bootstrapped"] is False
     assert fresh["authenticated"] is False
     assert fresh["onboarding_done"] == 0
 
-    owner = _client(server)
+    owner = api_client(server)
     _bootstrap(owner)
 
     inside = owner.get("/api/auth/status").json()
@@ -193,14 +189,14 @@ def test_status_gate_drives_the_ui(server):
     assert inside["user"]["role"] == "owner"
     assert inside["onboarding_done"] == 0
 
-    outside = _client(server).get("/api/auth/status").json()
+    outside = api_client(server).get("/api/auth/status").json()
     assert outside["bootstrapped"] is True
     assert outside["authenticated"] is False
     assert outside["user"] is None
 
 
 def test_ui_assets_are_served(server):
-    client = _client(server)
+    client = api_client(server)
     assert client.get("/static/genio-app.js").status_code == 200
     assert client.get("/static/genio-app.css").status_code == 200
 
@@ -213,7 +209,7 @@ def test_ui_assets_are_served(server):
 
 
 def test_profile_can_be_updated(server):
-    client = _client(server)
+    client = api_client(server)
     client.csrf = _bootstrap(client).json()["csrf"]
 
     response = client.patch(
