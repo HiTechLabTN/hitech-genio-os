@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import sys
 from pathlib import Path
@@ -36,6 +37,25 @@ def server():
     import web.server as server_module
 
     return server_module
+
+
+@pytest.fixture()
+def legacy_header_trust(server, monkeypatch):
+    """وضع header_only القديم: الهيدرات وحدها دليل، بلا توقيع Cf-Access.
+
+    `config.json` المشحون يفعّل التحقّق من `Cf-Access-Jwt-Assertion`، أما
+    الاختبارات اللي تخصّ قاعدة الشبكة + الهيدرات كاينين في الوضع القديم،
+    فـ ترجّعو الكونفيغ ليه صراحةً. التحقّق من التوقيع عندو اختباراتو في
+    `test_cloudflare_jwt.py` و `test_shipped_cloudflare_config.py`.
+    """
+    config = copy.deepcopy(server.engine.config)
+    config.setdefault("security", {})["cloudflare_access"] = {
+        "team_domain": "",
+        "audience": [],
+        "jwks_url": "",
+    }
+    monkeypatch.setattr(server.engine, "config", config, raising=False)
+    return config
 
 
 @pytest.fixture()

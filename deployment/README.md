@@ -143,7 +143,7 @@ security.trusted_networks في config.json ولا من GENIO_TRUSTED_NETWORKS.
 
 ```json
 "cloudflare_access": {
-  "team_domain": "hightechtn.cloudflareaccess.com",
+  "team_domain": "hitech.cloudflareaccess.com",
   "audience": [],
   "jwks_url": ""
 }

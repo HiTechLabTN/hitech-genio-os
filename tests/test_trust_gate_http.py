@@ -19,9 +19,18 @@ from pathlib import Path
 import httpx
 import pytest
 
+from core import engine as engine_module
+from core import security
+
 ROOT = Path(__file__).resolve().parent.parent
 GATED = "/api/i18n/fr"
 CF_IP = "41.226.10.7"
+
+
+@pytest.fixture(autouse=True)
+def _header_only_trust(legacy_header_trust):
+    """هالملف يختبر البوّابة + الهيدرات في الوضع header_only."""
+    return legacy_header_trust
 
 # هيدرات Cloudflare كاملة، و XFF بعنوان مختلف عن CF-Connecting-IP باش نثبتو
 # أنّ اللي يتفضّل هو CF، ماشي X-Forwarded-For.
@@ -57,6 +66,32 @@ def _get(server, peer: str, path: str, headers: dict | None = None) -> httpx.Res
             return await client.get(path, headers=headers or {})
 
     return asyncio.run(run())
+
+
+@pytest.fixture()
+def booted_with(server, monkeypatch, tmp_path):
+    """يعاود يحمّل الكونفيغ بنفس المسار متاع الإقلاع: `GenioEngine.reload_config()`.
+
+    نكتبو `config.json` مؤقّت، نوجّهو `CONFIG_PATH` عليه، و نخليو المحرّك
+    (نفس الكائن اللي يخدمو بيه الميدلوير و الـ routes) يقراه من جديد — بلا
+    إعادة كتابة لمنطق الثقة و بلا محرّك جديد.
+    """
+    original = json.loads(json.dumps(server.engine.config))
+
+    def apply(security_block: dict):
+        config = json.loads(json.dumps(original))
+        config["security"] = {**config.get("security", {}), **security_block}
+        path = tmp_path / "config.json"
+        path.write_text(json.dumps(config), encoding="utf-8")
+        monkeypatch.setattr(engine_module, "CONFIG_PATH", path)
+        server.engine.reload_config()
+        security.warn_invalid_networks(server.engine)  # نفس اللي يديرو الإقلاع
+        return config
+
+    try:
+        yield apply
+    finally:
+        server.engine.config = original
 
 
 def _verdict(server, peer: str, headers: dict | None = None):
@@ -130,6 +165,62 @@ def test_admission_follows_a_config_changed_trusted_networks(server, monkeypatch
         gated, diag = _verdict(server, peer, FORGED)
         assert gated.status_code == 403, (peer, gated.text)
         assert diag["rule"] == "blocked"
+
+
+NO_PROXY_CIDR = {
+    "trusted_proxies": [],
+    "trusted_networks": ["127.0.0.1/8", "::1", "10.0.0.0/8", "172.16.0.0/12"],
+    "cloudflare_access": {"team_domain": "", "audience": [], "jwks_url": ""},
+}
+
+
+def test_no_proxy_cidr_configured_tunnel_peers_pass_over_http(server, booted_with):
+    """بلا أي CIDR متاع بروكسي: الـ tunnel يتعرّف من الشبكة + هيدرات Cloudflare."""
+    booted_with(NO_PROXY_CIDR)
+
+    for peer in ("172.18.0.1", "10.1.2.3"):
+        gated, diag = _verdict(server, peer, FORGED)
+        assert gated.status_code == 200, (peer, gated.text)
+        assert diag["rule"] == "trusted_networks+cloudflare", (peer, diag)
+        assert diag["peer"] == peer
+        # الـ CF هو اللي يتشدّ، و الكونفيغ نظيف
+        assert diag["client_ip"] == CF_IP
+        assert diag["invalid_networks"] == {}
+
+    # نفس الهيدرات المزيّفة من الإنترنت: 403، و السبب في الـ diag
+    gated, diag = _verdict(server, "203.0.113.5", FORGED)
+    assert gated.status_code == 403, gated.text
+    assert diag["rule"] == "blocked" and diag["trusted"] is False
+    assert diag["client_ip"] == "203.0.113.5"
+
+
+def test_typo_next_to_a_valid_entry_still_admits_and_is_reported(server, booted_with, caplog):
+    """غلطة CIDR ما تكسّرش الصحيح، و تبان في السجل و في الـ diag."""
+    booted_with(
+        {
+            "trusted_proxies": [],
+            "trusted_networks": [
+                "127.0.0.1/8",
+                "::1",
+                "10.0.0.0/8",
+                "172.16.0.0/12",
+                "172.16.0.0/33",
+            ],
+        }
+    )
+
+    for peer in ("172.18.0.1", "10.1.2.3"):
+        gated, diag = _verdict(server, peer, FORGED)
+        assert gated.status_code == 200, (peer, gated.text)
+        assert diag["invalid_networks"] == {"trusted_networks": ["172.16.0.0/33"]}, diag
+
+    # boot warning
+    assert any("172.16.0.0/33" in record.message for record in caplog.records)
+
+    # الإنترنت مازال مرفوض، و ما يشوفش تفاصيل الكونفيغ
+    gated, blocked = _verdict(server, "203.0.113.5", FORGED)
+    assert gated.status_code == 403
+    assert "invalid_networks" not in blocked
 
 
 def test_shipped_config_trusts_the_internal_ranges_and_no_proxy_cidr():

@@ -13,6 +13,12 @@ from starlette.testclient import TestClient
 PROTECTED = "/api/i18n/fr"
 CF_IP = "41.226.10.7"
 
+
+@pytest.fixture(autouse=True)
+def _header_only_trust(legacy_header_trust):
+    """هالملف يختبر قاعدة الشبكة + الهيدرات في الوضع header_only."""
+    return legacy_header_trust
+
 # هيدرات Cloudflare كاملة. X-Forwarded-For بعنوان مختلف عن CF-Connecting-IP
 # باش نثبتو أنّ الـ CF هو اللي يتفضّل، ماشي الـ XFF.
 CF_HEADERS = {

@@ -13,7 +13,15 @@ from starlette.testclient import TestClient
 
 PROTECTED = "/api/i18n/fr"
 TOKEN = "s3cret-gateway-token"
+
+
+@pytest.fixture(autouse=True)
+def _header_only_trust(legacy_header_trust):
+    """هالملف يختبر البوّابة + الهيدرات في الوضع header_only."""
+    return legacy_header_trust
 TUNNEL_PEER = "172.17.0.2"
+# الـ tunnel عندو زوز مدى معتادين: docker/cloudflared على 172.16/12 و 10/8
+TUNNEL_PEERS = ("172.17.0.2", "10.0.0.5")
 PUBLIC_PEER = "203.0.113.5"
 # trusted_networks ما تكفيش وحدها: لازم أثر Cloudflare يعدّي مع الـ peer
 CF_HEADERS = {
@@ -73,23 +81,49 @@ def test_token_configured_with_a_wrong_token_is_blocked(server, token_env):
 
 
 def test_tunnel_peer_with_a_valid_token_reports_the_token_gate(server, token_env):
-    status, body = _verdict(server, TUNNEL_PEER, TOKEN)
-    assert status == 200
-    assert body["gate"] == "token" and body["trusted"] is True
+    for peer in TUNNEL_PEERS:
+        status, body = _verdict(server, peer, TOKEN)
+        assert status == 200, (peer, body)
+        assert body["gate"] == "token" and body["trusted"] is True, (peer, body)
 
 
 def test_tunnel_peer_without_the_token_is_blocked_too(server, token_env):
     """التوكن معمّر يبدّل البوّابة: حتى peer موثوق لازمه توكن."""
-    status, body = _verdict(server, TUNNEL_PEER)
-    assert status == 401
-    assert body["gate"] == "blocked" and body["trusted"] is True
+    for peer in TUNNEL_PEERS:
+        status, body = _verdict(server, peer)
+        assert status == 401, (peer, body)
+        assert body["gate"] == "blocked" and body["trusted"] is True, (peer, body)
 
 
 def test_without_a_token_the_gate_is_the_trust_gate(server):
-    status, body = _verdict(server, TUNNEL_PEER)
-    assert status == 200
-    assert body["gate"] == "trust" and body["allowed"] is True
+    """بلا توكن معمّر: كل مدى tunnel تعدّي بـ gate=trust (200)."""
+    for peer in TUNNEL_PEERS:
+        status, body = _verdict(server, peer)
+        assert status == 200, (peer, body)
+        assert body["gate"] == "trust" and body["allowed"] is True, (peer, body)
 
+
+def test_internet_peer_without_a_token_is_403(server):
+    """حتى بهيدرات Cloudflare مزيّفة: peer من الإنترنت ما يعدّيش."""
     status, body = _verdict(server, PUBLIC_PEER)
     assert status == 403
     assert body["gate"] == "blocked" and body["allowed"] is False
+    assert body["trusted"] is False
+
+
+def test_default_config_covers_both_tunnel_ranges(server):
+    """الافتراضي لازمو يعترف بـ 172.16/12 و 10/8 كمدى tunnel."""
+    from core import security
+
+    networks = security.trusted_networks(server.engine)
+    for peer in TUNNEL_PEERS:
+        assert security._matches(peer, networks), (peer, networks)
+
+    import json
+    from pathlib import Path
+
+    raw = json.loads(
+        (Path(__file__).resolve().parent.parent / "config.json").read_text(encoding="utf-8")
+    )
+    declared = raw["security"]["trusted_networks"]
+    assert "10.0.0.0/8" in declared and "172.16.0.0/12" in declared, declared

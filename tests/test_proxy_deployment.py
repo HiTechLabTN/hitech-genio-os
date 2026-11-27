@@ -18,6 +18,12 @@ from core import proxy, security
 ROOT = Path(__file__).resolve().parent.parent
 PASSWORD = "genio-demo-2026"
 
+
+@pytest.fixture(autouse=True)
+def _header_only_trust(legacy_header_trust):
+    """هالملف يختبر IP الحقيقي + الهيدرات في الوضع header_only."""
+    return legacy_header_trust
+
 # الهيدرات اللي Cloudflare Access / Tunnel يحطّوهم وراء بعضهم
 CF_IDENTITY = {
     "Cf-Access-Authenticated-User-Email": "azmi@hitech.tn",

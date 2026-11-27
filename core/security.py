@@ -66,8 +66,15 @@ CF_JWT_HEADER = "cf-access-jwt-assertion"
 # يتسامح مع 30 ثانية فرق ساعة بين الـ edge و السيرفر.
 _JWKS_TTL = 3600
 _JWKS_TIMEOUT = 4.0
+# فشل الـ JWKS يتخزّن 30 ثانية: بلا هالتخزين كل طلب يعاود يكلّم Cloudflare و
+# يستنّى 4 ثواني، فـ عطب عند الـ edge يعلّق الخدمة كاملة.
+_JWKS_FAILURE_TTL = 30.0
 _JWT_LEEWAY = 30
 _JWKS_CACHE: Dict[str, tuple[float, Dict[str, Any]]] = {}
+# url → (وقت الفشل، السبب): رفض فوري بلا شبكة داخل مدّة التخزين السلبي
+_JWKS_FAILURES: Dict[str, tuple[float, str]] = {}
+# مفتاح memo في `request.state`: قرار الهويّة يتحسب مرّة وحدة لكل طلب
+_CF_VERDICT_STATE = "genio_cf_verdict"
 _CF_ACCESS_ENV = {
     "GENIO_CF_ACCESS_TEAM_DOMAIN": "team_domain",
     "GENIO_CF_ACCESS_AUD": "audience",
@@ -174,6 +181,51 @@ def trusted_networks(engine: Any) -> List[str]:
     return _cidr_list(engine, "trusted_networks") or list(DEFAULT_TRUSTED_NETWORKS)
 
 
+def _valid_cidr(entry: str) -> bool:
+    try:
+        ipaddress.ip_network(entry, strict=False)
+    except ValueError:
+        return False
+    return True
+
+
+def invalid_networks(engine: Any) -> Dict[str, List[str]]:
+    """مدخلات CIDR ما تتفهمش في trusted_proxies / trusted_networks.
+
+    غلطة كتابة في config.json كانت تولّي 403 بلا سبب ظاهر: القاعدة ما تتطابقش،
+    الـ peer يطيح على `blocked`، و ما فمّاش حاجة تقول علاش. هاذي ترجع المدخلات
+    الغالطة لكل مفتاح، و `/api/diag` (للـ peer الموثوق) يعرضها.
+    """
+    broken: Dict[str, List[str]] = {}
+    for key, entries in (
+        ("trusted_proxies", trusted_proxies(engine)),
+        ("trusted_networks", trusted_networks(engine)),
+    ):
+        rejected = [entry for entry in entries if not _valid_cidr(entry)]
+        if rejected:
+            broken[key] = rejected
+    return broken
+
+
+_WARNED_NETWORKS: set = set()
+
+
+def warn_invalid_networks(engine: Any) -> Dict[str, List[str]]:
+    """تحذير في السجل وقت الإقلاع (مرّة وحدة لكل إعداد)، و ترجع التفاتيل."""
+    broken = invalid_networks(engine)
+    signature = tuple(sorted((key, tuple(values)) for key, values in broken.items()))
+    if broken and signature not in _WARNED_NETWORKS:
+        _WARNED_NETWORKS.add(signature)
+        for key, entries in broken.items():
+            LOGGER.warning(
+                "security.%s فيها مدخلات CIDR ما تتفهمش: %s — تتجاهل، و الـ peer "
+                "اللي كان لازم يطابقها يترد 403",
+                key,
+                ", ".join(entries),
+            )
+    return broken
+
+
 def cloudflare_access(engine: Any) -> Dict[str, Any]:
     """إعدادات Cloudflare Access: team_domain / audience / jwks_url.
 
@@ -197,6 +249,67 @@ def cloudflare_access(engine: Any) -> Dict[str, Any]:
     return block
 
 
+def _loopback_network(entry: str) -> bool:
+    """شبكة loopback صافية؟ (مدخل CIDR غالط يتحسب كيفها: ما يعطيش ثقة)"""
+    try:
+        network = ipaddress.ip_network(entry, strict=False)
+    except ValueError:
+        return True
+    return network.is_loopback
+
+
+def header_only_networks(engine: Any) -> List[str]:
+    """الشبكات اللي الثقة فيها مازالت على هيدرات بلا توقيع.
+
+    `team_domain` فارغ ⇒ أي peer داخل `security.trusted_networks` يعدّي
+    بمجرّد هيدر Cloudflare (Cf-Connecting-IP, CF-Ray, …) — و الهيدر يتزوّر
+    من أي حدّ على نفس الشبكة الداخلية. هاذي القائمة اللي تستحق تحذير إقلاع.
+    """
+    if cloudflare_access(engine)["team_domain"]:
+        return []
+    return [entry for entry in trusted_networks(engine) if not _loopback_network(entry)]
+
+
+_WARNED_TRUST_MODE: set = set()
+
+
+def warn_trust_mode(engine: Any) -> Dict[str, Any]:
+    """تحذير الإقلاع: الثقة مازالت header_only، و/أو الـ `aud` ما تتفحّصش.
+
+    يرجع ملخّص قابل للاختبار: `header_only_networks` (شبكات تتوكّل على
+    هيدرات بلا توقيع) و `audience_unchecked` (توقيع بلا فحص `aud`).
+    """
+    conf = cloudflare_access(engine)
+    networks = header_only_networks(engine)
+    audience_unchecked = bool(conf["team_domain"]) and not conf["audience"]
+    summary = {
+        "header_only_networks": networks,
+        "audience_unchecked": audience_unchecked,
+    }
+    if not (networks or audience_unchecked):
+        return summary
+
+    signature = (tuple(networks), audience_unchecked, conf["team_domain"])
+    if signature in _WARNED_TRUST_MODE:
+        return summary
+    _WARNED_TRUST_MODE.add(signature)
+
+    if networks:
+        LOGGER.warning(
+            "trust is still header_only: cloudflare_access.team_domain فارغ، فـ أي peer "
+            "داخل %s يعدّي بمجرّد هيدر Cloudflare بلا توقيع (الهيدر يتزوّر من أي حدّ على "
+            "نفس الشبكة). عمّر team_domain ولا GENIO_CF_ACCESS_TEAM_DOMAIN.",
+            ", ".join(networks),
+        )
+    if audience_unchecked:
+        LOGGER.warning(
+            "cloudflare_access.audience فارغة: التوقيع و issu يتحقّقو، أما aud ما يتفحّصش — "
+            "أي تطبيق Access على نفس الـ team (%s) ينجّم يعدّي. حطّ AUD متاع التطبيق.",
+            conf["team_domain"],
+        )
+    return summary
+
+
 def jwt_verifier_ready() -> bool:
     """واش PyJWT + cryptography موجودين و يخدمو؟ (ما ترفعش استثناء أبدًا)"""
     if jwt is None:
@@ -208,20 +321,36 @@ def jwt_verifier_ready() -> bool:
     return True
 
 
+class JwksUnavailable(RuntimeError):
+    """الـ JWKS ما تتوصلش: فشل شبكة جديد، ولا فشل مسجّل مازال في المدّة."""
+
+
 def _jwks(url: str) -> Dict[str, Any]:
-    """JWKS متاع الـ team، مع cache بالساعة. فشل الشبكة يطلع للـ caller."""
+    """JWKS متاع الـ team: cache إيجابي بالساعة، و سلبي 30 ثانية على الفشل.
+
+    الفشل يتخزّن كيف النجاح: بلا هالتخزين، عطب شبكة عند Cloudflare يعني كل
+    طلب يعاود يفتح اتصال و يستنّى 4 ثواني — و الـ event loop يتعلّق.
+    """
     now = time.time()
     cached = _JWKS_CACHE.get(url)
     if cached and now - cached[0] < _JWKS_TTL:
         return cached[1]
-    response = requests.get(url, timeout=_JWKS_TIMEOUT)
-    response.raise_for_status()
-    data = response.json()
+    failure = _JWKS_FAILURES.get(url)
+    if failure and now - failure[0] < _JWKS_FAILURE_TTL:
+        raise JwksUnavailable(f"cached failure: {failure[1]}")
+    try:
+        response = requests.get(url, timeout=_JWKS_TIMEOUT)
+        response.raise_for_status()
+        data = response.json()
+    except Exception as exc:
+        _JWKS_FAILURES[url] = (now, f"{type(exc).__name__}: {exc}")
+        raise
+    _JWKS_FAILURES.pop(url, None)
     _JWKS_CACHE[url] = (now, data)
     return data
 
 
-def verify_cloudflare_jwt(request: Request, engine: Any) -> str:
+def _verify_cloudflare_jwt(request: Request, engine: Any) -> str:
     """سبب قرار الهويّة: valid / missing / expired / bad_signature / ...
 
     كان PyJWT/cryptography ما موجودينش، نرجّعو `verifier_unavailable`:
@@ -287,6 +416,21 @@ def verify_cloudflare_jwt(request: Request, engine: Any) -> str:
     except jwt.PyJWTError:
         return "invalid"
     return "valid"
+
+
+def verify_cloudflare_jwt(request: Request, engine: Any) -> str:
+    """قرار الهويّة، محسوب مرّة وحدة لكل طلب.
+
+    `/api/diag` تنادي التحقّق ثلاث مرّات (rule، gate، verdict) و البوّابة
+    تناديه مرّتين (الثقة و سبب الرفض). بلا الـ memo، كل نداء ينجّم يعاود يفتح
+    اتصال JWKS — و وقت العطب يعني ثواني تعليق في كل طلب.
+    """
+    cached = getattr(request.state, _CF_VERDICT_STATE, None)
+    if cached is not None:
+        return cached
+    verdict = _verify_cloudflare_jwt(request, engine)
+    setattr(request.state, _CF_VERDICT_STATE, verdict)
+    return verdict
 
 
 def cloudflare_verdict(request: Request, engine: Any) -> str:

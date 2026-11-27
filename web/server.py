@@ -4,6 +4,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel
 from typing import Any, Dict, Optional
@@ -38,6 +39,10 @@ app = FastAPI(title="Genio OS v5.0 Singularity — Self-Evolving AI Studio")
 engine = GenioEngine()
 # متاح لـ core/proxy.py باش يعرف واش الـ peer موثوق (trusted_networks + CF headers)
 app.state.engine = engine
+# غلطة CIDR في config.json تولّي 403 صامت: نكتبوها في السجل وقت الإقلاع
+security.warn_invalid_networks(engine)
+# الثقة اللي مازالت على هيدرات بلا توقيع (ولا توقيع بلا فحص audience) لازم تبان في السجل
+security.warn_trust_mode(engine)
 
 # أصول الواجهة (CSS/JS) — بلا أسرار، ماشي تحت /api
 app.mount(
@@ -87,6 +92,18 @@ def _feature_gate(enabled: bool, feature: str, setting: str, env_var: str):
     )
 
 
+def _authorize(request: Request):
+    """البوّابة + الجلسة في خيط عمل، ماشي في الـ event loop.
+
+    `check_api_access` تنجّم تكلّم JWKS متاع Cloudflare (شبكة، 4 ثواني)، و
+    `current_user`/`enforce` يقراو SQLite. كل هذا كان يوقّف الطلبات الأخرى.
+    """
+    security.check_api_access(request, engine)
+    user = auth_api.current_user(request)
+    auth_api.enforce(request, user)
+    return user
+
+
 @app.middleware("http")
 async def api_security_guard(request: Request, call_next):
     """المرحلة 0 + 1: [محلي/token] ثم [جلسة + CSRF] ثم [workspace معزول]."""
@@ -96,9 +113,7 @@ async def api_security_guard(request: Request, call_next):
     if request.url.path == "/api/diag":
         return await call_next(request)
     try:
-        security.check_api_access(request, engine)
-        user = auth_api.current_user(request)
-        auth_api.enforce(request, user)
+        user = await run_in_threadpool(_authorize, request)
     except HTTPException as exc:
         return JSONResponse(
             {"ok": False, "error": exc.detail}, status_code=exc.status_code
@@ -117,7 +132,7 @@ async def api_security_guard(request: Request, call_next):
 
 
 @app.get("/api/diag")
-async def diag(request: Request):
+def diag(request: Request):
     """علاش الـ peer متاعك عدّى ولا تبلوكّا — بلا ما تقرا الـ logs.
 
     النتيجة: `peer` (عنوان الـ TCP peer)، `rule` (loopback /
@@ -126,7 +141,8 @@ async def diag(request: Request):
     bad_signature / missing / header_only …)، و `gate` (trust / token / blocked)
     = الحكم الفعلي متاع البوّابة: trust و token يعدّيو، blocked يتمنّع.
     مستثنى من بوّابة `/api` عن قصد: طلب مبلوكّي لازم يشوف السبب. قائمة الشبكات
-    ما تتعرضش إلا ل peer موثوق.
+    ما تتعرضش إلا ل peer موثوق. الدالة sync: FastAPI يشغّلها في خيط عمل، فالتحقّق
+    من الـ JWT ما يعلّقش الـ event loop.
     """
     rule = security.trust_reason(request, engine)
     trusted = rule != "blocked"
@@ -153,6 +169,8 @@ async def diag(request: Request):
     if trusted:
         body["trusted_proxies"] = security.trusted_proxies(engine)
         body["trusted_networks"] = security.trusted_networks(engine)
+        # مدخلات غالطة في الكونفيغ ({} = نظيف)، باش CIDR مكسور ما يبقاش 403 بلا سبب
+        body["invalid_networks"] = security.invalid_networks(engine)
         body["cf_access"] = {
             "team_domain": cf_access["team_domain"] or None,
             "audience": cf_access["audience"],

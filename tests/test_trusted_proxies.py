@@ -18,6 +18,12 @@ from core import security
 ROOT = Path(__file__).resolve().parent.parent
 
 
+@pytest.fixture(autouse=True)
+def _header_only_trust(legacy_header_trust):
+    """هالملف يختبر قاعدة الشبكة + الهيدرات في الوضع header_only."""
+    return legacy_header_trust
+
+
 def _client(server, peer: str, port: int = 50000) -> TestClient:
     return TestClient(server.app, client=(peer, port))
 

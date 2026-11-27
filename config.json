@@ -25,7 +25,7 @@
       "172.16.0.0/12"
     ],
     "cloudflare_access": {
-      "team_domain": "",
+      "team_domain": "hitech.cloudflareaccess.com",
       "audience": [],
       "jwks_url": ""
     }

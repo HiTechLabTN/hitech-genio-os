@@ -7,13 +7,14 @@
 #
 # الفحوصات:
 #   1) الكود: HEAD = origin/main (0 0) و الملفات الحرجة موجودة
-#   2) /api/status: version، workspace داخل مجلد التثبيت
-#   3) الواجهة: / ترجع 200 و فيها علامة النسخة الجديدة (data-i18n + v8 tabs)
-#   4) /api/i18n: ar-TN → rtl، fr/en → ltr، مفاتيح v8 موجودة
-#   5) SSE: text/event-stream + X-Accel-Buffering: no + Cache-Control: no-cache
-#   6) كوكي الجلسة: Secure + HttpOnly عبر X-Forwarded-Proto: https
-#   7) IP الحقيقي: محاولة فاشلة بـ CF-Connecting-IP تتسجّل في login_attempts
-#   8) الدومين العام: go.hitech.tn يرد (200 ولا 302 لـ Cloudflare Access)
+#   2) /api/diag من الـ loopback: 200 + rule=loopback + peer=127.0.0.1
+#   3) /api/status: version، workspace داخل مجلد التثبيت
+#   4) الواجهة: / ترجع 200 و فيها علامة النسخة الجديدة (data-i18n + v8 tabs)
+#   5) /api/i18n: ar-TN → rtl، fr/en → ltr، مفاتيح v8 موجودة
+#   6) SSE: text/event-stream + X-Accel-Buffering: no + Cache-Control: no-cache
+#   7) كوكي الجلسة: Secure + HttpOnly عبر X-Forwarded-Proto: https
+#   8) IP الحقيقي: محاولة فاشلة بـ CF-Connecting-IP تتسجّل في login_attempts
+#   9) الدومين العام: go.hitech.tn يرد (200 ولا 302 لـ Cloudflare Access)
 #
 # مخرج: تقرير PASS/FAIL/SKIP، exit 0 كي الكل يعدّي، 1 كي فمّاش فشل، 2 خطأ استعمال.
 
@@ -31,7 +32,7 @@ for arg in "$@"; do
   case "$arg" in
     --code-only) CODE_ONLY=1 ;;
     --no-public) SKIP_PUBLIC=1 ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
     *) echo "verify: arg غير معروف: $arg" >&2; exit 2 ;;
   esac
 done
@@ -149,7 +150,28 @@ if [ "$CODE_ONLY" = "1" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-head1 "2) الخدمة: /api/status"
+head1 "2) التشخيص: /api/diag من الـ loopback"
+# بلاش جلسة: الطلب من 127.0.0.1 لازم يتعرّف loopback، و الـ endpoint مستثنى من البوّابة
+# curl يطبع 000 وحدو كي الاتصال يفشل، فما نزيدش echo زايد (يلزقو 000000)
+DIAG_CODE=$(curl -sS --max-time 15 -o /tmp/genio-verify-diag.json -w '%{http_code}' "$LOCAL_URL/api/diag" 2>/dev/null) || DIAG_CODE="000"
+if [ "$DIAG_CODE" != "200" ]; then
+  fail "/api/diag من الـ loopback رجّع $DIAG_CODE (المتوقّع 200 من $LOCAL_URL — الخدمة واقفة ولا العنوان غالط؟)"
+elif [ ! -s /tmp/genio-verify-diag.json ]; then
+  fail "/api/diag رجّع 200 بجواب فارغ"
+else
+  DIAG_RULE=$(json /tmp/genio-verify-diag.json rule)
+  DIAG_PEER=$(json /tmp/genio-verify-diag.json peer)
+  DIAG_GATE=$(json /tmp/genio-verify-diag.json gate)
+  [ "$DIAG_RULE" = "loopback" ] && pass "diag: rule = loopback" \
+    || fail "diag: rule = '$DIAG_RULE' (المتوقّع loopback — الخدمة ماشي على 127.0.0.1؟)"
+  [ "$DIAG_PEER" = "127.0.0.1" ] && pass "diag: peer = 127.0.0.1" \
+    || fail "diag: peer = '$DIAG_PEER' (المتوقّع 127.0.0.1 — تحقّق من GENIO_VERIFY_URL)"
+  [ -n "$DIAG_GATE" ] && pass "diag: gate = $DIAG_GATE" \
+    || skip "diag: gate ناقص (web/server.py قديم — git pull و restart)"
+fi
+
+# ---------------------------------------------------------------------------
+head1 "3) الخدمة: /api/status"
   curl -sS --max-time 20 -H "Cookie: genio_session=$TOKEN" "$LOCAL_URL/api/status" -o /tmp/genio-verify-status.json 2>/dev/null || true
 DENIED=$(json /tmp/genio-verify-status.json error 2>/dev/null || true)
 case "$DENIED" in
@@ -173,8 +195,8 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-head1 "3) الواجهة: /"
-INDEX=$(curl -sS --max-time 25 -o /tmp/genio-verify-index.html -w '%{http_code}' "$LOCAL_URL/" 2>/dev/null || echo "000")
+head1 "4) الواجهة: /"
+INDEX=$(curl -sS --max-time 25 -o /tmp/genio-verify-index.html -w '%{http_code}' "$LOCAL_URL/" 2>/dev/null) || INDEX="000"
 if [ "$INDEX" = "200" ]; then
   pass "GET / = 200"
   if grep -q 'data-i18n="v8.tab.office"' /tmp/genio-verify-index.html 2>/dev/null; then
@@ -189,7 +211,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-head1 "4) الكاتالوغ: /api/i18n"
+head1 "5) الكاتالوغ: /api/i18n"
 for pair in "ar-TN:rtl" "ar:rtl" "fr:ltr" "en:ltr"; do
   code=${pair%%:*}
   want=${pair##*:}
@@ -208,7 +230,7 @@ AUTH_TITLE=$(json /tmp/genio-verify-ar-TN.json strings auth.title.login)
   || fail "auth.title.login ناقص — شاشة الدخول باش تبان فيها أسماء مفاتيح"
 
 # ---------------------------------------------------------------------------
-head1 "5-7) الجلسة، SSE، و IP الحقيقي"
+head1 "6-8) الجلسة، SSE، و IP الحقيقي"
 if [ "$HAVE_SESSION" = "0" ]; then
   skip "GENIO_VERIFY_EMAIL / GENIO_VERIFY_PASSWORD ما عطاوناش ولا الدخول فشل — تخطّينا الجلسة/SSE/IP"
 else
@@ -275,8 +297,8 @@ fi
 
 # ---------------------------------------------------------------------------
 if [ "$SKIP_PUBLIC" = "0" ]; then
-  head1 "8) الدومين العام: $PUBLIC_URL"
-  CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 25 "$PUBLIC_URL/" 2>/dev/null || echo "000")
+  head1 "9) الدومين العام: $PUBLIC_URL"
+  CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 25 "$PUBLIC_URL/" 2>/dev/null) || CODE="000"
   case "$CODE" in
     200) pass "GET $PUBLIC_URL/ = 200 (واصل للـ origin)" ;;
     302|403)
@@ -290,7 +312,7 @@ if [ "$SKIP_PUBLIC" = "0" ]; then
     *) fail "GET $PUBLIC_URL/ = $CODE" ;;
   esac
 
-  API_CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 25 "$PUBLIC_URL/api/i18n/fr" 2>/dev/null || echo "000")
+  API_CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 25 "$PUBLIC_URL/api/i18n/fr" 2>/dev/null) || API_CODE="000"
   case "$API_CODE" in
     200) pass "API عبر الدومين = 200" ;;
     302|403) pass "API عبر الدومين = $API_CODE (Access يحمي، سليم)" ;;
