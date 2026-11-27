@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import copy
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -23,6 +25,74 @@ for _var in (
     "GENIO_CF_ACCESS_AUD",
 ):
     os.environ.pop(_var, None)
+
+
+# --- أدوات Cloudflare Access مشتركة ---------------------------------------
+# التوقيع و الـ JWKS يتستعملو في عدّة ملفات (test_cloudflare_jwt،
+# test_shipped_cloudflare_config، test_cf_access_env): التعريف الوحيد هنا باش
+# ما يتناسخوش بفروق صغيرة، و كل ملف يبقى يعطي غير ثوابتو (team / aud / kid).
+
+
+def b64url_uint(value: int) -> str:
+    """عدد صحيح بصيغة base64url بلا padding (الجزء `n`/`e` متاع JWK)."""
+    raw = value.to_bytes((value.bit_length() + 7) // 8, "big")
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def jwks_for(public_key, kid: str) -> dict:
+    """JWKS متاع مفتاح واحد: يعوّض نداء Cloudflare في الاختبارات."""
+    numbers = public_key.public_numbers()
+    return {
+        "keys": [
+            {
+                "kty": "RSA",
+                "kid": kid,
+                "alg": "RS256",
+                "use": "sig",
+                "n": b64url_uint(numbers.n),
+                "e": b64url_uint(numbers.e),
+            }
+        ]
+    }
+
+
+def jwt_token(key, *, team: str, audience, kid: str, **overrides) -> str:
+    """JWT موقّع RS256 صالح 5 دقائق؛ `overrides` للسيناريوهات السالبة."""
+    import jwt as pyjwt
+
+    now = int(time.time())
+    claims = {
+        "iss": f"https://{team}",
+        "aud": audience,
+        "iat": now,
+        "exp": now + 300,
+        "email": "operator@example.tn",
+    }
+    claims.update(overrides)
+    return pyjwt.encode(claims, key, algorithm="RS256", headers={"kid": kid})
+
+
+def api_client(server, peer: str):
+    """TestClient بعنوان peer محدّد: loopback، tunnel ولا الإنترنت."""
+    from starlette.testclient import TestClient
+
+    return TestClient(server.app, client=(peer, 50000))
+
+
+def reset_jwks_cache() -> None:
+    """بلا JWKS و بلا فشل مخزّن من اختبار آخر: المفتاح يتغيّر من ملف لملف."""
+    from core import security
+
+    security._JWKS_CACHE.clear()
+    security._JWKS_FAILURES.clear()
+
+
+@pytest.fixture(scope="session")
+def signing_key():
+    """مفتاح RS256 واحد للجلسة: التوليد غالي و الاختبارات ما تبدّلوش."""
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
 @pytest.fixture(autouse=True)

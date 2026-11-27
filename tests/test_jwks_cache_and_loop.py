@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import time
 
 import pytest
 from starlette.testclient import TestClient
@@ -203,3 +204,55 @@ def test_loopback_never_touches_the_jwks(server, monkeypatch):
 
     assert TestClient(server.app, client=("127.0.0.1", 50000)).get(PROTECTED).status_code == 200
     assert net.calls == 0
+
+
+def test_the_negative_cache_ttl_is_bounded():
+    """TTL قصير كفاية باش ترجع الخدمة، و طويل كفاية باش يحمي الـ event loop.
+
+    TTL = 0 يعني كل طلب يعاود يستنّى 4 ثواني — هاذي بالضبط الفجوة الأصلية
+    (#3). و TTL بالسوايع يعني الـ JWKS يبقى مرفوض سوايع بعد ما ترجع Cloudflare.
+    """
+    assert 0 < security._JWKS_FAILURE_TTL <= 300, security._JWKS_FAILURE_TTL
+    assert security._JWKS_FAILURE_TTL <= security._JWKS_TTL
+
+
+def test_a_cached_failure_is_fail_closed_and_skips_signature_check(server, monkeypatch):
+    """كي الفشل مخزّن: رفض، بلا شبكة، و بلا ما نوصلو أصلًا لفحص التوقيع.
+
+    يثبّت الزوز في نفس الوقت: (أ) الـ cache السلبي ما يولّيش `valid` — الفشل
+    يبقى فشل؛ (ب) ما فمّاش شبكة، يعني حتى كان decode كان باش ينجح (مفتاح
+    قديم في الذاكرة)، ما يتناداش.
+    """
+    _configure(server, monkeypatch)
+    url = f"https://{TEAM}/cdn-cgi/access/certs"
+    security._JWKS_FAILURES[url] = (time.time(), "OSError: no route to host")
+    net = _Network()
+    monkeypatch.setattr(security.requests, "get", net.get)
+
+    def forbidden_decode(*args, **kwargs):
+        raise AssertionError(
+            "signature verification must not run while the JWKS is known-down"
+        )
+
+    monkeypatch.setattr(security.jwt, "decode", forbidden_decode)
+    response = TestClient(server.app, client=(TUNNEL_PEER, 50000)).get(
+        PROTECTED, headers={"Cf-Access-Jwt-Assertion": _unsigned_token()}
+    )
+    assert response.status_code == 403, response.text
+    assert "jwks_unavailable" in response.json()["error"]
+    assert net.calls == 0
+
+
+def test_expiring_the_negative_cache_lets_the_verdict_move_on(server, monkeypatch):
+    """الفشل موقّت: بعد المدّة القرار ما يبقاش محبوس على `jwks_unavailable`."""
+    _configure(server, monkeypatch)
+    url = f"https://{TEAM}/cdn-cgi/access/certs"
+    security._JWKS_FAILURES[url] = (time.time(), "OSError: down")
+    client = TestClient(server.app, client=(TUNNEL_PEER, 50000))
+    headers = {"Cf-Access-Jwt-Assertion": _unsigned_token()}
+
+    assert client.get("/api/diag", headers=headers).json()["cf_jwt"] == "jwks_unavailable"
+
+    monkeypatch.setattr(security, "_JWKS_FAILURE_TTL", 0.0)
+    monkeypatch.setattr(security, "_jwks", lambda _url: {"keys": []})
+    assert client.get("/api/diag", headers=headers).json()["cf_jwt"] == "unknown_kid"

@@ -8,39 +8,19 @@
 
 from __future__ import annotations
 
-import base64
 import time
 
 import jwt as pyjwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
-from starlette.testclient import TestClient
 
+from conftest import api_client, jwks_for, jwt_token
 from core import security
 
 TEAM = "hitechtest.cloudflareaccess.com"
 AUD = "genio-aud-tag"
 KID = "test-kid"
 PROTECTED = "/api/i18n/fr"
-
-
-def _b64(value: int) -> str:
-    raw = value.to_bytes((value.bit_length() + 7) // 8, "big")
-    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
-
-
-def _jwks_for(public_key, kid: str = KID) -> dict:
-    numbers = public_key.public_numbers()
-    return {
-        "keys": [
-            {"kty": "RSA", "kid": kid, "alg": "RS256", "use": "sig", "n": _b64(numbers.n), "e": _b64(numbers.e)}
-        ]
-    }
-
-
-@pytest.fixture(scope="module")
-def signing_key():
-    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
 @pytest.fixture()
@@ -54,33 +34,20 @@ def cf(server, monkeypatch, signing_key):
         "cloudflare_access": {"team_domain": TEAM, "audience": [AUD], "jwks_url": ""},
     }
     monkeypatch.setattr(server.engine, "config", config, raising=False)
-    monkeypatch.setattr(security, "_jwks", lambda url: _jwks_for(signing_key.public_key()))
+    monkeypatch.setattr(security, "_jwks", lambda url: jwks_for(signing_key.public_key(), KID))
     return signing_key
 
 
 def _token(key, **overrides) -> str:
-    now = int(time.time())
-    claims = {
-        "iss": f"https://{TEAM}",
-        "aud": [AUD],
-        "iat": now,
-        "exp": now + 300,
-        "email": "operator@example.tn",
-        "sub": "operator",
-    }
-    claims.update(overrides)
-    return pyjwt.encode(claims, key, algorithm="RS256", headers={"kid": KID})
-
-
-def _client(server, peer: str) -> TestClient:
-    return TestClient(server.app, client=(peer, 50000))
+    """توكن صالح متاع هالملف: team و aud و kid ثابتين، `overrides` للسلبي."""
+    return jwt_token(key, team=TEAM, audience=[AUD], kid=KID, **overrides)
 
 
 def _verdict(server, peer: str, token: str | None):
     """قرار البوّابة على route محمي + قاعدة `/api/diag` لنفس الطلب بالضبط."""
     headers = {"Cf-Access-Jwt-Assertion": token} if token else {}
-    protected = _client(server, peer).get(PROTECTED, headers=headers)
-    diag = _client(server, peer).get("/api/diag", headers=headers).json()
+    protected = api_client(server, peer).get(PROTECTED, headers=headers)
+    diag = api_client(server, peer).get("/api/diag", headers=headers).json()
     assert diag["trusted"] is (protected.status_code == 200), (peer, diag, protected.status_code)
     return protected.status_code, diag
 
@@ -147,7 +114,7 @@ def test_alg_none_is_403(server, cf):
 
 def test_header_presence_alone_is_no_longer_evidence(server, cf):
     """الوعد القديم تبدّل: Cf-Connecting-IP بلا JWT صالح ما يكفيش."""
-    client = _client(server, "172.17.0.2")
+    client = api_client(server, "172.17.0.2")
     response = client.get(PROTECTED, headers={"CF-Connecting-IP": "41.226.10.7"})
     assert response.status_code == 403
     assert "missing" in response.json()["error"]
@@ -164,7 +131,7 @@ def test_public_peer_with_a_valid_jwt_stays_blocked(server, cf):
 
 def test_diag_still_answers_a_blocked_peer_with_the_reason(server, cf):
     other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    response = _client(server, "203.0.113.5").get(
+    response = api_client(server, "203.0.113.5").get(
         "/api/diag", headers={"Cf-Access-Jwt-Assertion": _token(other)}
     )
     assert response.status_code == 200
@@ -197,7 +164,7 @@ def test_unconfigured_team_keeps_the_legacy_header_rule(server, monkeypatch):
     config = dict(server.engine.config)
     config["security"] = {**config["security"], "cloudflare_access": {"team_domain": ""}}
     monkeypatch.setattr(server.engine, "config", config, raising=False)
-    client = _client(server, "172.17.0.2")
+    client = api_client(server, "172.17.0.2")
     response = client.get(PROTECTED, headers={"CF-Connecting-IP": "41.226.10.7"})
     assert response.status_code == 200
     diag = client.get("/api/diag", headers={"CF-Connecting-IP": "41.226.10.7"}).json()
