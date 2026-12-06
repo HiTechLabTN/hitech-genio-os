@@ -72,16 +72,24 @@
   }
 
   function renderAuthTexts() {
-    const bootstrap = state.mode === "bootstrap";
+    // ثلاثة أوضاع: bootstrap (أوّل مالك)، register (حساب جديد)، login
+    const mode = state.mode === "bootstrap" ? "bootstrap"
+      : (state.mode === "register" ? "register" : "login");
     // fallback = النص الموجود في HTML: ما نعرضوش اسم المفتاح أبدًا
     const set = (id, key) => {
       const el = $(id);
       if (el) el.textContent = t(key, el.textContent);
     };
-    set("gioAuthTitle", bootstrap ? "auth.title.bootstrap" : "auth.title.login");
-    set("gioAuthHint", bootstrap ? "auth.hint.bootstrap" : "auth.hint.login");
-    set("gioAuthSubmit", bootstrap ? "auth.create" : "action.login");
-    $("gioNameRow").hidden = !bootstrap;
+    set("gioAuthTitle", "auth.title." + mode);
+    set("gioAuthHint", "auth.hint." + mode);
+    set("gioAuthSubmit", mode === "login" ? "action.login" : "auth.create");
+    $("gioNameRow").hidden = mode === "login";
+    const sw = $("gioAuthSwitch");
+    if (sw) {
+      // bootstrap = ما فمّاش حساب بعد: ما فمّاش تسجيل عادي
+      sw.hidden = mode === "bootstrap";
+      sw.textContent = t(mode === "register" ? "auth.switch.login" : "auth.switch.register", sw.textContent);
+    }
   }
 
   async function setLocale(locale) {
@@ -193,10 +201,12 @@
     const email = $("gioEmail").value.trim();
     const password = $("gioPassword").value;
     const displayName = $("gioName").value.trim();
-    const path = state.mode === "bootstrap" ? "/api/auth/bootstrap" : "/api/auth/login";
-    const body = state.mode === "bootstrap"
-      ? { email: email, password: password, display_name: displayName }
-      : { email: email, password: password };
+    const mode = state.mode === "register" ? "register" : (state.mode === "bootstrap" ? "bootstrap" : "login");
+    const path = mode === "bootstrap" ? "/api/auth/bootstrap"
+      : (mode === "register" ? "/api/auth/register" : "/api/auth/login");
+    const body = mode === "login"
+      ? { email: email, password: password }
+      : { email: email, password: password, display_name: displayName };
 
     $("gioAuthSubmit").disabled = true;
     try {
@@ -595,6 +605,14 @@
   document.addEventListener("DOMContentLoaded", () => {
     const form = $("gioAuthForm");
     if (form) form.addEventListener("submit", submitAuth);
+
+    // login ↔ register على نفس الكارطة (bootstrap بلا مبدّل)
+    const authSwitch = $("gioAuthSwitch");
+    if (authSwitch) {
+      authSwitch.addEventListener("click", () => {
+        showAuth(state.mode === "register" ? "login" : "register");
+      });
+    }
 
     const bind = (id, handler) => {
       const el = $(id);
