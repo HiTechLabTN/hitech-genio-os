@@ -329,7 +329,7 @@ def register(payload: RegisterRequest, request: Request, response: Response):
                 detail=f"failures={failures}",
             )
             conn.commit()
-            if failures >= auth_core._MUTATING_AUTH_MAX_ATTEMPTS:
+            if failures > auth_core._MUTATING_AUTH_MAX_ATTEMPTS:
                 raise HTTPException(
                     status.HTTP_429_TOO_MANY_REQUESTS,
                     f"كثيرة جدًا — عاود بعد {auth_core._MUTATING_AUTH_LOCKOUT // 60} دقيقة",
@@ -441,7 +441,7 @@ def change_password(payload: PasswordChangeRequest, request: Request):
                 detail="current password mismatch",
             )
             conn.commit()
-            if failures >= auth_core._MUTATING_AUTH_MAX_ATTEMPTS:
+            if failures > auth_core._MUTATING_AUTH_MAX_ATTEMPTS:
                 raise HTTPException(
                     status.HTTP_429_TOO_MANY_REQUESTS,
                     f"كثيرة جدًا — عاود بعد {auth_core._MUTATING_AUTH_LOCKOUT // 60} دقيقة",

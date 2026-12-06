@@ -222,6 +222,16 @@ BEGIN
 END;
 """
 
+# 회원 탈취 방지: 로그인 시도뿐 아니라 회원가입/비밀번호 변경 같은 인증 요청도
+# 같은 창으로 throttling 한다. `login_attempts` 테이블에 `action` 칼럼이 없으면
+# `record_mutating_auth_failure`가 INSERT 할 때 칼럼 누락으로 실패하므로,
+# 마이그레이션으로 칼럼을 추가하고 기존 행은 모두 'login'으로 표기한다.
+MIGRATION_7 = """
+ALTER TABLE login_attempts ADD COLUMN action TEXT NOT NULL DEFAULT 'login';
+UPDATE login_attempts SET action = 'login' WHERE action IS NULL;
+CREATE INDEX IF NOT EXISTS login_attempts_action_email ON login_attempts (action, email, created_at);
+"""
+
 MIGRATIONS: List[str] = [
     MIGRATION_1,
     MIGRATION_2,
@@ -229,6 +239,7 @@ MIGRATIONS: List[str] = [
     MIGRATION_4,
     MIGRATION_5,
     MIGRATION_6,
+    MIGRATION_7,
 ]
 
 

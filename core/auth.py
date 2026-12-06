@@ -14,6 +14,7 @@ import re
 import secrets
 import sqlite3
 import time
+import math
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -126,9 +127,10 @@ def public_user(row: sqlite3.Row | Dict[str, Any]) -> Dict[str, Any]:
     data = dict(row)
     data.pop("password_hash", None)
     role = str(data.get("role") or "")
-    # مشتقين من الدور دايًما: القراءة ما تنجّمش تتناقض مع `role`،
-    # و العمود `users.is_admin` محروس بـ trigger (migration 6).
-    data["is_admin"] = bool(admin_flag(role))
+    # `is_admin` محفوظ في الصف من قبل الـ trigger (migration 6) و `set_role`:
+    # القراءة من الصف مباشرة، ماشي نعيد حسابو من الدور — بهذا ما ينجّمش
+    # تناقض بين `role` و `is_admin` (و ما فمّاش حاجة لـ `admin_flag` هنا).
+    data["is_admin"] = bool(data.get("is_admin"))
     data["roles"] = roles_for(role)
     return data
 
@@ -181,7 +183,7 @@ def create_user(
         raise AuthError("الإيميل مستعمل قبل")
 
     slug = _workspace_slug(conn, email, display_name)
-    cursor = conn.execute(
+    conn.execute(
         """INSERT INTO users (email, display_name, password_hash, role, is_admin, workspace_slug, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?)""",
         (
@@ -194,11 +196,12 @@ def create_user(
             time.time(),
         ),
     )
+    user_id = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
     conn.execute(
         """INSERT INTO profiles (user_id, updated_at) VALUES (?, ?)""",
-        (cursor.lastrowid, time.time()),
+        (user_id, time.time()),
     )
-    return get_user(conn, int(cursor.lastrowid)) or {}
+    return get_user(conn, user_id) or {}
 
 
 def ensure_platform_owner(
@@ -208,6 +211,8 @@ def ensure_platform_owner(
 
     تتطبّق في كل مسار يفتح جلسة (تسجيل، دخول، جلسة قائمة)، يعني OAuth ولا
     magic link ولا حساب قديم في قاعدة البيانات كلّهم ينتهيو owner + admin.
+    بعد `set_role`، نعيد قراءة الصف من القاعدة عشان `is_admin`/`roles` يظهر
+    من القيمة المحفوظة (ماشي نعيد حسابها من الدور بيد).
     """
     if not user:
         return user
@@ -216,8 +221,7 @@ def ensure_platform_owner(
     if str(user.get("role") or "") == "owner":
         return user
     set_role(conn, int(user["id"]), "owner")
-    # الحقول الزايدة (csrf، session_token…) تبقى؛ الدور يعاود يحسب `is_admin`/`roles`.
-    return public_user({**user, "role": "owner"})
+    return get_user(conn, int(user["id"]))
 
 
 def default_profile(conn: sqlite3.Connection, user_id: int) -> Dict[str, Any]:
@@ -291,7 +295,7 @@ def record_login_failure(conn: sqlite3.Connection, email: str, ip: str = "") -> 
 
 def login_failure_count(conn: sqlite3.Connection, email: str) -> int:
     row = conn.execute(
-        "SELECT COUNT(*) AS n FROM login_attempts WHERE email = ? AND created_at >= ?",
+        "SELECT COUNT(*) AS n FROM login_attempts WHERE action = 'login' AND email = ? AND created_at >= ?",
         (_email_key(email), time.time() - LOGIN_WINDOW),
     ).fetchone()
     return int(row["n"] or 0) if row else 0
@@ -302,11 +306,11 @@ def login_retry_after(conn: sqlite3.Connection, email: str) -> int:
     if login_failure_count(conn, email) < LOGIN_MAX_ATTEMPTS:
         return 0
     row = conn.execute(
-        "SELECT MAX(created_at) AS last FROM login_attempts WHERE email = ? AND created_at >= ?",
+        "SELECT MAX(created_at) AS last FROM login_attempts WHERE action = 'login' AND email = ? AND created_at >= ?",
         (_email_key(email), time.time() - LOGIN_WINDOW),
     ).fetchone()
     last = float(row["last"] or 0) if row else 0.0
-    return max(int(last + LOGIN_LOCKOUT - time.time()), 0)
+    return max(math.ceil(last + LOGIN_LOCKOUT - time.time()), 0)
 
 
 def clear_login_failures(conn: sqlite3.Connection, email: str) -> None:
@@ -361,7 +365,7 @@ def mutating_auth_retry_after(conn: sqlite3.Connection, email: str, ip: str) -> 
         ("mutating_auth", key, ip, time.time() - _MUTATING_AUTH_WINDOW),
     ).fetchone()
     last = float(row["last"] or 0) if row else 0.0
-    return max(int(last + _MUTATING_AUTH_LOCKOUT - time.time()), 0)
+    return max(math.ceil(last + _MUTATING_AUTH_LOCKOUT - time.time()), 0)
 
 
 # ---------------------------------------------------------------------------
@@ -412,7 +416,7 @@ def authenticate(conn: sqlite3.Connection, email: str, password: str) -> Optiona
     if row is None or not verify_password(password or "", row["password_hash"]):
         return None
     # حساب قديم بإيميل منصّة (member مثلاً): الدخول يرقّيه owner + admin.
-    return ensure_platform_owner(conn, public_user(row))
+    return ensure_platform_owner(conn, row)
 
 
 def set_password(conn: sqlite3.Connection, user_id: int, password: str) -> None:
