@@ -73,14 +73,9 @@ def test_loopback_without_cf_headers_is_blocked_when_team_is_configured(server, 
 
 
 def test_loopback_without_cf_headers_works_in_header_only_mode(server, legacy_header_trust):
-    """127.0.0.1 بدون هيدرات CF = يعدّي lorsque team_domain فارغ (الوضع القديم).
-
-    هالاختبار يستخدم Fixture legacy_header_trust اللي يضبط team_domain=""
-    بشكل صحيح، مما يسمح لطلبات loopback بدون JWT بالمرور.
-    """
+    """127.0.0.1 بدون هيدرات CF = يعدّي lorsque team_domain فارغ (الوضع القديم)."""
     _bootstrap(api_client(server))
 
-    # تسجيل مستخدم عادي (لا يحتاج JWT لأن الوضع header_only)
     client = api_client(server)
     resp = client.post(
         "/api/auth/register",

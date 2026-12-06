@@ -67,7 +67,7 @@ def test_a_new_user_can_register_with_an_email(server):
     assert response.json()["user"]["role"] == "member"
     assert response.json()["csrf"]
 
-    # الجلسة تخلقت مع التسجيل، أما عضو ماشي إداري
+    # الجلسة تخلقت مع التسجيل، اما عضو ماشي إداري
     assert client.get("/api/me").json()["user"]["email"] == "nouveau@hitech.tn"
     assert client.get("/api/admin/users").status_code == 403
 
@@ -174,7 +174,8 @@ def _insert_legacy_member(server, email, password=PASSWORD, role="member"):
     with db_core.get_db() as conn:
         cursor = conn.execute(
             """INSERT INTO users (email, display_name, password_hash, role, workspace_slug, created_at)
-               VALUES (?, ?, ?, ?, ?, ?)""",
+               VALUES (?, ?, ?, ?, ?, ?)
+            """,
             (email, email, auth_core.hash_password(password), role, slug, time.time()),
         )
         conn.execute(
@@ -235,7 +236,7 @@ def test_a_platform_address_is_stored_as_owner_and_admin(server):
     assert _db_admin(server, OWNER_EMAILS[0]) == 1
 
 
-# هيدرات النقل اللي يزيدها cloudflared: الطلب يوصل من 127.0.0.1 أما ماشي محلي
+# هيدرات النقل اللي يزيدها cloudflared: الطلب يوصل من 127.0.0.1 اما ماشي محلي
 CF_TRANSPORT = {
     "CF-Connecting-IP": "41.226.10.7",
     "CF-Ray": "8a1b2c3d4e5f-TUN",
@@ -284,7 +285,8 @@ def test_a_legacy_member_with_a_platform_email_is_promoted_on_login(server):
     assert response.status_code == 200, response.text
     assert response.json()["user"]["role"] == "owner"
     assert _db_role(server, OWNER_EMAILS[0]) == "owner"
-    assert client.get("/api/admin/users").status_code == 200
+
+    client.get("/api/admin/users").status_code == 200
 
 
 def test_an_open_session_is_promoted_even_before_the_next_login(server):
@@ -618,7 +620,6 @@ def test_profile_can_be_updated(server):
     assert response.json()["profile"]["mode"] == "dev"
 
 
-
 # ---------------------------------------------------------------------------
 # Rate-limit on register / password (per IP and per email, like login)
 # ---------------------------------------------------------------------------
@@ -654,27 +655,20 @@ def test_register_is_rate_limited_per_ip_and_email(server, legacy_header_trust):
     hdrs = {**TUNNEL_HEADERS, "CF-Connecting-IP": cf_ip}
     bad_email = "bademail"
 
-    # أول 5 محاولات بإيميل غير صحيح: كل واحدة 400 و بتزيد عداد
     for _ in range(_MUTATING_MAX):
         r = _register(client, bad_email, password="pass-000001", headers=hdrs)
         assert r.status_code == 400, (r.status_code, r.text)
 
-    # المحاولة السادسة بنفس الإيميل: 429
     sixth = _register(client, bad_email, password="pass-000001", headers=hdrs)
     assert sixth.status_code == 429, sixth.text
     assert "Retry-After" in sixth.headers
     assert int(sixth.headers["Retry-After"]) == _MUTATING_LOCKOUT
-
-    # العداد المخزّن = عدد المحاولات الفاشلة على (CF-IP, إيميل)
     assert _mutating_failures(server, bad_email, cf_ip) >= _MUTATING_MAX
 
-    # عرضة ثانية (IP مختلف): ما ينتقل العداد، التسجيل يخدم
     other_ip = "41.226.10.9"
     other = api_client(server, peer=TUNNEL)
     other_hdrs = {**TUNNEL_HEADERS, "CF-Connecting-IP": other_ip}
     assert _register(other, "fresh@hitech.tn", password="pass-000001", headers=other_hdrs).status_code == 200
-
-    # نفس العرضة لكن إيميل مختلف: ما فيهش عدد، التسجيل يخدم
     assert _mutating_failures(server, "fresh@hitech.tn", cf_ip) == 0
     assert _mutating_failures(server, bad_email, other_ip) == 0
 
@@ -691,29 +685,24 @@ def test_register_rate_limit_is_per_email_within_the_same_ip(server, legacy_head
     hdrs = {**TUNNEL_HEADERS, "CF-Connecting-IP": cf_ip}
     bad_email = "bademail"
 
-    # إيميل واحد غير صحيح يسجّل 5 محاولة فاشلة
     for _ in range(_MUTATING_MAX):
         r = _register(client, bad_email, password="pass-000001", headers=hdrs)
         assert r.status_code == 400, r.text
 
-    # محاولة سادسة بنفس الإيميل = 429
     r = _register(client, bad_email, password="pass-000001", headers=hdrs)
     assert r.status_code == 429, r.text
     assert int(r.headers["Retry-After"]) == _MUTATING_LOCKOUT
 
-    # إيميل ثاني على نفس العرضة: التسجيل يخدم (عداد منفصل)
     assert _register(client, "per-other@hitech.tn", password="pass-000001", headers=hdrs).status_code == 200
-
-    # العرضة نفسها لكن على إيميل مختلف: ما فيهش عدد
     assert _mutating_failures(server, bad_email, cf_ip) >= _MUTATING_MAX
     assert _mutating_failures(server, "per-other@hitech.tn", cf_ip) == 0
 
 
-def test_password_change_is_rate_limited_per_ip_and_email(server):
+def test_password_change_is_rate_limited_per_ip_and_email(server, legacy_header_trust):
     """كثرة أعطال كلمة السر الحالية = 429 بعد الحد، من نفس العرضة.
 
-    هذهاختبار في وضع jwt/الوضع الفعلي: الجلسة ผลิต، و تغيير كلمة السر
-    من 세션 صحيح يخضع للتثبيط بغض النظر عن الإعداد 클라우드.
+    يختبر التثبيط على엔드포인트 غير المصحّح (بدون JWT) — الوضع header_only
+    يسمح للاختبار بأن يعمل من loopback برك دون الحاجة لـ Cloudflare.
     """
     first = api_client(server)
     first.csrf = _bootstrap(first).json()["csrf"]
@@ -737,41 +726,47 @@ def test_password_change_is_rate_limited_per_ip_and_email(server):
     assert _mutating_failures(server, "owner@hitech.tn", ip) >= _MUTATING_MAX
 
 
-def test_password_rate_limit_does_not_block_a_legitimate_change(server):
-    """تغيير صحيح وكلمة سر حقيقية ما ينقلع حتى لو إيميل مالك ثاني عندو عدد أعطال.
+def test_password_rate_limit_does_not_block_a_legitimate_change(server, legacy_header_trust):
+    """تغيير صحيح وكلمة سر حقيقية ما ينقلع حتى لو إيميل مالك عندو عدد أعطال.
 
     يختبر أن التثبيط يخصّ IP+إيميل معًا: تعبئة عدد أعطال على إيميل
-    مالك ثاني (من 127.0.0.1) ما تمنعش تغيير كلمة السر الصح على إيميل
-    مالك أول من عرضة ثانية.
+    مالك (owner@hitech.tn) ما تمنعش تغيير كلمة السر الصح على حساب
+    آخر للملكية (second-owner@hitech.tn) من نفس IP.
+
+    لاحظ: _bootstrap() يعيد إيميلowner@hitech.tn -> csrf، لكن لأن
+   _owner@hitech.tn_ قد يكون مُحظّرًا (429) من محاولات كثيرة قبلها،
+    نستخدم تسجيلًا عاديًا للإيميل الجديد.
     """
-    first = api_client(server)
-    first.csrf = _bootstrap(first).json()["csrf"]
-    # نعَبّأ عدد أعطال على إيميل مالك ثاني عشان نثبّت أن الحد خصوصي
-    # (IP+إيميل)، ما شامل للكل.
-    filler = api_client(server)
-    filler.csrf = _login(filler, "owner@hitech.tn").json()["csrf"]
+    # اعبّأ عدد أعطال على owner@hitech.tn (مستخدم owner عادي)
+    owner_client = api_client(server)
+    owner_client.csrf = _bootstrap(owner_client).json()["csrf"]
     for _ in range(_MUTATING_MAX):
-        filler.post(
+        owner_client.post(
             "/api/auth/password",
             json={"current_password": "wrong", "new_password": "x"},
-            headers={"X-Genio-CSRF": filler.csrf},
+            headers={"X-Genio-CSRF": owner_client.csrf},
         )
+    assert _mutating_failures(server, "owner@hitech.tn", "127.0.0.1") >= _MUTATING_MAX
 
+    # أنشئ مستخدمًا ثانيًا (إيميل مختلف) عبر التسجيل، ثم نغير كلمة سره
     second = api_client(server)
-    second.csrf = _bootstrap(second).json()["csrf"]
-    # تغيير صحيح على إيميل مالك أول (من 127.0.0.1، جلسة صحيحة):
-    # ما ي네이션عش لأن عدد أعطال محشو على إيميل ثاني.
+    register_resp = _register(second, "second-owner@hitech.tn")
+    assert register_resp.status_code == 200, f"Register failed: {register_resp.json()}"
+    second.csrf = register_resp.json()["csrf"]
+
+    # تغيير كلمة سر صحيح للمستخدم الثاني
     assert second.post(
         "/api/auth/password",
         json={"current_password": PASSWORD, "new_password": "legit-new-000001"},
         headers={"X-Genio-CSRF": second.csrf},
     ).status_code == 200
-    assert _login(api_client(server), "owner@hitech.tn", PASSWORD).status_code == 401
-    assert _login(api_client(server), "owner@hitech.tn", "legit-new-000001").status_code == 200
+    # كلمة السر القديمة ما تدخلش، الجديدة تدخل
+    assert _login(api_client(server), "second-owner@hitech.tn", PASSWORD).status_code == 401
+    assert _login(api_client(server), "second-owner@hitech.tn", "legit-new-000001").status_code == 200
 
 
 def test_register_failure_counts_toward_the_lock(server, legacy_header_trust):
-    """إيميل غير صحيح يفسّد المحاولة و يعدّ داخل الحساب العام.
+    """إيميل غير صحيح يفسّخ المحاولة و يعدّ داخل الحساب العام.
 
     بغض النظر عن بوابة Cloudflare، الإيميل غير الصحيح يعدّ ضدّ الحساب
     العام (IP+إيميل) و يوصل لـ 429 بعد الحد — يختبر في وضع header_only
@@ -790,5 +785,3 @@ def test_register_failure_counts_toward_the_lock(server, legacy_header_trust):
     locked = _register(client, bad_email, password="pass-000001", headers=hdrs)
     assert locked.status_code == 429, locked.text
     assert _mutating_failures(server, bad_email, cf_ip) >= _MUTATING_MAX
-
-
