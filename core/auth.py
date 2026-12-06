@@ -306,12 +306,22 @@ def _email_key(email: str) -> str:
     return (email or "").strip().lower()
 
 
+
+# Découpage des actions dans login_attempts :
+#  * login            → action = "login"    (record_login_failure).
+#  * register/password → action = "mutating_auth" (record_mutating_auth_failure).
+# Les fonctions login (login_failure_count / login_retry_after) ne comptent
+# que action = "login" ; les fonctions register/password comptent sur
+# action = "mutating_auth". Les deux fenêtres sont identiques et utilisent
+# les mêmes seuils et verrouillages (MAX_ATTEMPTS / WINDOW / LOCKOUT).
+
 def record_login_failure(conn: sqlite3.Connection, email: str, ip: str = "") -> int:
     """Record a failed attempt and return the count inside the window."""
     now = time.time()
+    key = _email_key(email)
     conn.execute(
-        "INSERT INTO login_attempts (email, ip, created_at) VALUES (?, ?, ?)",
-        (_email_key(email), ip or "", now),
+        "INSERT INTO login_attempts (email, ip, action, created_at) VALUES (?, ?, ?, ?)",
+        (key, ip or "", "login", now),
     )
     conn.execute("DELETE FROM login_attempts WHERE created_at < ?", (now - LOGIN_WINDOW * 4,))
     return login_failure_count(conn, email)
