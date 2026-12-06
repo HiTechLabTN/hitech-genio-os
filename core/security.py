@@ -26,6 +26,8 @@ import hmac
 import ipaddress
 import logging
 import os
+import re
+import threading
 import time
 from typing import Any, Dict, List, Optional
 
@@ -69,10 +71,22 @@ _JWKS_TIMEOUT = 4.0
 # فشل الـ JWKS يتخزّن 30 ثانية: بلا هالتخزين كل طلب يعاود يكلّم Cloudflare و
 # يستنّى 4 ثواني، فـ عطب عند الـ edge يعلّق الخدمة كاملة.
 _JWKS_FAILURE_TTL = 30.0
+# kid ما هوش في الكاش = Cloudflare دار مفاتيح التوقيع. نعاودو الجلب متجاوزين
+# الكاش الإيجابي، أما مرّة وحدة كل 60 ثانية: توكن مزيّف بـ kid عشوائي ما
+# لازمش يولّي نداء شبكة في كل طلب.
+_JWKS_REFRESH_TTL = 60.0
 _JWT_LEEWAY = 30
 _JWKS_CACHE: Dict[str, tuple[float, Dict[str, Any]]] = {}
 # url → (وقت الفشل، السبب): رفض فوري بلا شبكة داخل مدّة التخزين السلبي
 _JWKS_FAILURES: Dict[str, tuple[float, str]] = {}
+# url → وقت آخر جلب متجاوز للكاش (kid جديد)، للثروتل
+_JWKS_REFRESHED: Dict[str, float] = {}
+# جلب جارٍ لكل URL: 10 طلبات متوازية بـ kid مجهول كانو يفتحو 10 اتصالات
+# متوازية لنفس المفاتيح. اللي يستنّى ياخذ نتيجة اللي جلب قبلو.
+_JWKS_GUARD = threading.Lock()
+_JWKS_INFLIGHT: Dict[str, "_Flight"] = {}
+# url → بصمة نافذة الفشل اللي كتبنا عليها: سطر واحد لكل نافذة، ماشي سطر لكل طلب
+_JWKS_WARNED: Dict[str, float] = {}
 # مفتاح memo في `request.state`: قرار الهويّة يتحسب مرّة وحدة لكل طلب
 _CF_VERDICT_STATE = "genio_cf_verdict"
 _CF_ACCESS_ENV = {
@@ -226,11 +240,55 @@ def warn_invalid_networks(engine: Any) -> Dict[str, List[str]]:
     return broken
 
 
+# فريق Access = host صحيح `<team>.cloudflareaccess.com`، و الـ AUD = قيمة من
+# Zero Trust → Access → Applications. القيمتين تتحقّقو وقت القراءة: إعداد
+# ناقص ولا placeholder ما يعدّيش بالسكات، و ما يعدّيش أصلًا.
+_TEAM_DOMAIN_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$"
+)
+_AUDIENCE_MAX = 256
+_PLACEHOLDERS = frozenset(
+    {
+        "change-me",
+        "changeme",
+        "change_me",
+        "your-team",
+        "yourteam",
+        "your_team",
+        "placeholder",
+        "replace-me",
+        "replace_me",
+        "todo",
+        "fixme",
+        "xxx",
+    }
+)
+
+
+def _is_placeholder(value: str) -> bool:
+    """قيمة مثال/توثيق ماشي إعداد حقيقي ("CHANGE_ME"، "<your-aud>"، …)."""
+    text = value.strip().strip("\"'").lower()
+    return (
+        text in _PLACEHOLDERS
+        or text.startswith("<")
+        or text.endswith(">")
+        or "change_me" in text
+        or "replace_me" in text
+        or "your_" in text
+    )
+
+
 def cloudflare_access(engine: Any) -> Dict[str, Any]:
-    """إعدادات Cloudflare Access: team_domain / audience / jwks_url.
+    """إعدادات Cloudflare Access: team_domain / audience / jwks_url + الفحص.
 
     team_domain فارغ = الوضع القديم (وجود الهيدر كافي). كي يتعمّر، الهيدرات
-    وحدها ما تعاودش تكفي: لازم JWT موقّع من نفس الـ team.
+    وحدها ما تعاودش تكفي: لازم JWT موقّع من نفس الـ team، صالح، و `aud`
+    مطابق لواحد من `audience`.
+
+    `errors` = الإعداد ما ينجّمش يتحقّق: team_domain ماشي host، audience فارغة
+    ولا placeholder، jwks_url ماشي https. `_verify_cloudflare_jwt` يرجّع
+    `config_invalid` و البوّابة ترفض — إعداد ناقص ما يعدّيش، و ما يخليش التحقّق
+    «ميّت» (فارغ في config.json و ما حدّ ما يسأل).
     """
     block = dict(settings(engine).get("cloudflare_access") or {})
     for env_key, setting in _CF_ACCESS_ENV.items():
@@ -243,9 +301,39 @@ def cloudflare_access(engine: Any) -> Dict[str, Any]:
         audience = audience.replace("\n", ",").split(",")
     block["team_domain"] = team
     block["audience"] = [str(item).strip() for item in audience if str(item).strip()]
-    block["jwks_url"] = str(block.get("jwks_url") or "").strip() or (
+    jwks_url = str(block.get("jwks_url") or "").strip()
+    block["jwks_url"] = jwks_url or (
         f"https://{team}/cdn-cgi/access/certs" if team else ""
     )
+
+    errors: List[str] = []
+    if team:
+        if not _TEAM_DOMAIN_RE.match(team) or _is_placeholder(team):
+            errors.append(
+                "cloudflare_access.team_domain is not a Cloudflare team hostname "
+                f"(got {team!r}; expected <team>.cloudflareaccess.com)"
+            )
+        if not block["audience"]:
+            errors.append(
+                "cloudflare_access.audience is empty while team_domain is set: every "
+                "Access application on that team would pass — set the Application "
+                "Audience (AUD) tag (config.json or GENIO_CF_ACCESS_AUD)"
+            )
+        if jwks_url and not jwks_url.startswith("https://"):
+            errors.append(
+                f"cloudflare_access.jwks_url must be https (got {jwks_url!r})"
+            )
+    for item in block["audience"]:
+        if _is_placeholder(item):
+            errors.append(
+                f"cloudflare_access.audience entry {item!r} is a placeholder, not an AUD tag"
+            )
+        elif any(char.isspace() for char in item) or len(item) > _AUDIENCE_MAX:
+            errors.append(
+                f"cloudflare_access.audience entry {item!r} is not a single AUD tag"
+            )
+    block["errors"] = errors
+    block["configured"] = bool(team) and not errors
     return block
 
 
@@ -273,23 +361,121 @@ def header_only_networks(engine: Any) -> List[str]:
 _WARNED_TRUST_MODE: set = set()
 
 
-def warn_trust_mode(engine: Any) -> Dict[str, Any]:
-    """تحذير الإقلاع: الثقة مازالت header_only، و/أو الـ `aud` ما تتفحّصش.
+def trust_mode_summary(engine: Any) -> Dict[str, Any]:
+    """وضع الثقة الحالي بلا كتابة: نفسه اللي يقراه `warn_trust_mode` و `/api/diag`.
 
-    يرجع ملخّص قابل للاختبار: `header_only_networks` (شبكات تتوكّل على
-    هيدرات بلا توقيع) و `audience_unchecked` (توقيع بلا فحص `aud`).
+    `mode`: `jwt` (توقيع + aud متحقّقين)، `config_invalid` (team معمّر و الإعداد
+    ناقص)، `header_only` (team فارغ و فمّا شبكات تتوكّل على هيدر بلا توقيع)،
+    ولا `inert` (ما فمّاش لا توقيع لا شبكة تتوكّل على هيدر: غير loopback).
+    `header_only_networks`: شبكات تتوكّل على هيدرات Cloudflare بلا توقيع.
+    `audience_unchecked`: التوقيع يتفحّص أما `aud` فارغة ⇒ أي تطبيق Access على
+    نفس الـ team ينجّم يعدّي (توّا هالحالة ترفض: `config_errors`).
+    `config_errors`: إعداد `cloudflare_access` ماشي صالح للتحقّق — نفس السبب
+    يمشي للسجل، لـ `/api/diag`، و لرسالة 403. مصدر واحد للكل باش ما يتباعدوش.
+    `warnings`: قائمة منظّمة `{code, level, message, networks}` — هي نفسها اللي
+    تتكتب في السجل و تتعرض في الـ diag، فما فمّاش نسختين يتباعدو. فارغة كي
+    الثقة متحقّقة (`mode == "jwt"`).
     """
     conf = cloudflare_access(engine)
     networks = header_only_networks(engine)
-    audience_unchecked = bool(conf["team_domain"]) and not conf["audience"]
-    summary = {
+    configured_networks = _cidr_list(engine, "trusted_networks")
+    warnings: List[Dict[str, Any]] = []
+
+    if conf["team_domain"]:
+        mode = "jwt" if not conf["errors"] else "config_invalid"
+        if conf["errors"]:
+            warnings.append(
+                {
+                    "code": "config_invalid",
+                    "level": "error",
+                    "message": "; ".join(conf["errors"]),
+                    "networks": [],
+                }
+            )
+    elif networks:
+        mode = "header_only"
+        warnings.append(
+            {
+                "code": "header_only",
+                "level": "warning",
+                "message": (
+                    "identity is trusted from an unverified Cloudflare header on "
+                    f"{', '.join(networks)} — anyone on those networks can forge it; "
+                    "set cloudflare_access.team_domain and audience"
+                ),
+                "networks": networks,
+            }
+        )
+    else:
+        # غير loopback ولا CIDR مكسور: ما فمّاش ثقة من هيدر، و ما فمّاش توقيع
+        mode = "inert"
+
+    if not conf["team_domain"]:
+        if conf["audience"]:
+            # AUD معمّرة بلا team: التحقّق ما يتناداش أبدًا، و القيمة تبدو مفعّلة
+            warnings.append(
+                {
+                    "code": "audience_without_team",
+                    "level": "warning",
+                    "message": (
+                        "cloudflare_access.audience is set while team_domain is empty: "
+                        "signature verification is off, identity comes from headers only"
+                    ),
+                    "networks": [],
+                }
+            )
+        if not configured_networks:
+            # بلا `trusted_networks` نستعملو القائمة المدمجة: نصرّحو بذلك ماشي نسكتو
+            warnings.append(
+                {
+                    "code": "trusted_networks_default",
+                    "level": "warning",
+                    "message": (
+                        "security.trusted_networks is empty: using the built-in tunnel "
+                        f"ranges ({', '.join(trusted_networks(engine))}) — set it explicitly "
+                        "in config.json or GENIO_TRUSTED_NETWORKS"
+                    ),
+                    "networks": list(trusted_networks(engine)),
+                }
+            )
+
+    return {
+        "mode": mode,
+        "warnings": warnings,
         "header_only_networks": networks,
-        "audience_unchecked": audience_unchecked,
+        "audience_unchecked": bool(conf["team_domain"]) and not conf["audience"],
+        "config_errors": list(conf["errors"]),
     }
-    if not (networks or audience_unchecked):
+
+
+def warn_trust_mode(engine: Any) -> Dict[str, Any]:
+    """تحذير الإقلاع: الثقة مازالت header_only، و/أو الإعداد ماشي صالح.
+
+    سطر واحد لكل وضع/إعداد (التوقيع يمنع التكرار مع كل طلب)، و لا سطر أبدًا كي
+    الثقة متحقّقة (team_domain + audience صالحين).
+
+    يرجع ملخّص قابل للاختبار: `header_only_networks` (شبكات تتوكّل على
+    هيدرات بلا توقيع)، `audience_unchecked`، و `config_errors`.
+    """
+    conf = cloudflare_access(engine)
+    summary = trust_mode_summary(engine)
+    networks = summary["header_only_networks"]
+    errors = summary["config_errors"]
+    # تحذيرات وضع/إعداد غير اللي تحت (AUD بلا team، شبكات مدمجة): تتكتب كيما هي
+    extra = [
+        item
+        for item in summary["warnings"]
+        if item["code"] not in ("header_only", "config_invalid")
+    ]
+    if not (networks or errors or extra):
         return summary
 
-    signature = (tuple(networks), audience_unchecked, conf["team_domain"])
+    signature = (
+        tuple(networks),
+        tuple(errors),
+        conf["team_domain"],
+        tuple(item["code"] for item in extra),
+    )
     if signature in _WARNED_TRUST_MODE:
         return summary
     _WARNED_TRUST_MODE.add(signature)
@@ -301,12 +487,17 @@ def warn_trust_mode(engine: Any) -> Dict[str, Any]:
             "نفس الشبكة). عمّر team_domain ولا GENIO_CF_ACCESS_TEAM_DOMAIN.",
             ", ".join(networks),
         )
-    if audience_unchecked:
-        LOGGER.warning(
-            "cloudflare_access.audience فارغة: التوقيع و issu يتحقّقو، أما aud ما يتفحّصش — "
-            "أي تطبيق Access على نفس الـ team (%s) ينجّم يعدّي. حطّ AUD متاع التطبيق.",
-            conf["team_domain"],
+    if errors:
+        LOGGER.error(
+            "cloudflare_access is not usable for verification: %s — طلبات الشبكات "
+            "الموثوقة مرفوضة (403) حتّى يتصلّح الإعداد: عمّر team_domain و audience"
+            " (config.json ولا GENIO_CF_ACCESS_TEAM_DOMAIN / GENIO_CF_ACCESS_AUD في "
+            "/etc/genio-os/genio.env)، ولا خلّي team_domain فارغ باش ترجع للوضع "
+            "القديم header_only.",
+            "; ".join(errors),
         )
+    for item in extra:
+        LOGGER.warning("%s: %s", item["code"], item["message"])
     return summary
 
 
@@ -325,29 +516,134 @@ class JwksUnavailable(RuntimeError):
     """الـ JWKS ما تتوصلش: فشل شبكة جديد، ولا فشل مسجّل مازال في المدّة."""
 
 
-def _jwks(url: str) -> Dict[str, Any]:
-    """JWKS متاع الـ team: cache إيجابي بالساعة، و سلبي 30 ثانية على الفشل.
+class _Flight:
+    """جلب جارٍ لـ URL: الباقي يستشير نفس النتيجة بدل ما يعاود الشبكة."""
 
-    الفشل يتخزّن كيف النجاح: بلا هالتخزين، عطب شبكة عند Cloudflare يعني كل
-    طلب يعاود يفتح اتصال و يستنّى 4 ثواني — و الـ event loop يتعلّق.
+    __slots__ = ("done", "data")
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.data: Optional[Dict[str, Any]] = None
+
+
+def _inflight(url: str) -> Optional[_Flight]:
+    with _JWKS_GUARD:
+        return _JWKS_INFLIGHT.get(url)
+
+
+def _settled(url: str) -> Dict[str, Any]:
+    """بعد ما يستنّى جلب جارٍ: نقراو الكاش بدل الشبكة.
+
+    المفاتيح القديمة (كان الكاش الإيجابي معمّر) تبقى تخدم حتى كان الجلب
+    المتجاوز فشل — فشل التجاوز ما لازمش يرفض توكن قابل للتحقّق.
     """
-    now = time.time()
     cached = _JWKS_CACHE.get(url)
-    if cached and now - cached[0] < _JWKS_TTL:
+    if cached:
         return cached[1]
     failure = _JWKS_FAILURES.get(url)
-    if failure and now - failure[0] < _JWKS_FAILURE_TTL:
+    if failure:
         raise JwksUnavailable(f"cached failure: {failure[1]}")
+    raise JwksUnavailable("fetch already attempted by another request")
+
+
+def _join(flight: _Flight, url: str) -> Dict[str, Any]:
+    """يستنّى جلب جارٍ بسقف `_JWKS_TIMEOUT + 1` و ياخذ نتيجتو."""
+    flight.done.wait(_JWKS_TIMEOUT + 1.0)
+    if flight.data is not None:
+        return flight.data
+    return _settled(url)
+
+
+def _fetch_shared(url: str, *, record_failure: bool) -> Dict[str, Any]:
+    """جلب واحد لكل URL في نفس الوقت (single-flight).
+
+    اللي يلقى جلب جارٍ يستنّاه و ياخذ نفس النتيجة، فـ موجة توكنات مزيّفة
+    تكلّم Cloudflare مرّة وحدة ماشي مرّة لكل طلب.
+    """
+    with _JWKS_GUARD:
+        flight = _JWKS_INFLIGHT.get(url)
+        leader = flight is None
+        if leader:
+            flight = _JWKS_INFLIGHT[url] = _Flight()
+    if not leader:
+        return _join(flight, url)
+    try:
+        flight.data = _fetch_jwks(url, record_failure=record_failure)
+        return flight.data
+    finally:
+        with _JWKS_GUARD:
+            _JWKS_INFLIGHT.pop(url, None)
+        flight.done.set()
+
+
+def _fetch_jwks(url: str, *, record_failure: bool = True) -> Dict[str, Any]:
+    """جلب جديد من الشبكة: يحدّث الكاش الإيجابي، و (اختياريًا) الكاش السلبي.
+
+    التحديث المتجاوز للكاش يمشي بـ `record_failure=False`: فشلو ما لازمش
+    يسمّم الكاش السلبي، خاطر المفاتيح القديمة مازالت في الذاكرة و توكنات
+    الـ kid القديم لازم تبقى تعدّي.
+    """
     try:
         response = requests.get(url, timeout=_JWKS_TIMEOUT)
         response.raise_for_status()
         data = response.json()
     except Exception as exc:
-        _JWKS_FAILURES[url] = (now, f"{type(exc).__name__}: {exc}")
+        if record_failure:
+            _JWKS_FAILURES[url] = (time.time(), f"{type(exc).__name__}: {exc}")
         raise
     _JWKS_FAILURES.pop(url, None)
-    _JWKS_CACHE[url] = (now, data)
+    _JWKS_CACHE[url] = (time.time(), data)
     return data
+
+
+def _jwks(url: str, *, refresh: bool = False) -> Dict[str, Any]:
+    """JWKS متاع الـ team: cache إيجابي بالساعة، و سلبي 30 ثانية على الفشل.
+
+    الفشل يتخزّن كيف النجاح: بلا هالتخزين، عطب شبكة عند Cloudflare يعني كل
+    طلب يعاود يفتح اتصال و يستنّى 4 ثواني — و الـ event loop يتعلّق.
+
+    `refresh=True` لـ kid جديد (دوران مفاتيح عند Cloudflare): يتجاوز الكاش
+    الإيجابي، أما مرّة وحدة كل `_JWKS_REFRESH_TTL` لكل URL. كان الثروتل مازال
+    ماسك، نرجّعو الكاش كما هو بلا شبكة.
+
+    الجلب متجمّع (`_fetch_shared`): النداءات المتوازية على نفس الـ URL تشارك
+    جلبًا واحدًا، و اللي يلقى تجاوزًا جاريًا يستنّاه و ياخذ نتيجتو.
+    """
+    now = time.time()
+    cached = _JWKS_CACHE.get(url)
+    if refresh:
+        last = _JWKS_REFRESHED.get(url)
+        if last is not None and now - last < _JWKS_REFRESH_TTL:
+            flight = _inflight(url)
+            if flight is not None:
+                # تجاوز جارٍ: ناخذ نتيجتو بدل ما نرجّعو كاش قديم بلا المفتاح الجديد
+                return _join(flight, url)
+            if cached:
+                return cached[1]
+            raise JwksUnavailable("refresh throttled")
+        _JWKS_REFRESHED[url] = now
+        return _fetch_shared(url, record_failure=False)
+    if cached and now - cached[0] < _JWKS_TTL:
+        return cached[1]
+    failure = _JWKS_FAILURES.get(url)
+    if failure and now - failure[0] < _JWKS_FAILURE_TTL:
+        raise JwksUnavailable(f"cached failure: {failure[1]}")
+    return _fetch_shared(url, record_failure=True)
+
+
+def _warn_jwks_failure(url: str, exc: Exception) -> None:
+    """سطر واحد لكل نافذة فشل، ماشي سطر لكل طلب داخلها.
+
+    الكاش السلبي يردّ فورًا، أما بلا التجميع هذا كل طلب داخل النافذة (30
+    ثانية ولا 60 ثانية متاع الثروتل) يكتب سطر — عطب عند Cloudflare يولّي غرق
+    سجل يخبّي السطور الحقيقية.
+    """
+    failure = _JWKS_FAILURES.get(url)
+    stamp = failure[0] if failure else _JWKS_REFRESHED.get(url, 0.0)
+    if stamp and _JWKS_WARNED.get(url) == stamp:
+        return
+    _JWKS_WARNED[url] = stamp
+    LOGGER.warning("cloudflare JWKS fetch failed (%s): %s", url, exc)
 
 
 def _verify_cloudflare_jwt(request: Request, engine: Any) -> str:
@@ -360,6 +656,9 @@ def _verify_cloudflare_jwt(request: Request, engine: Any) -> str:
     conf = cloudflare_access(engine)
     if not conf["team_domain"]:
         return "not_configured"
+    if conf["errors"]:
+        # إعداد ناقص/غالط: نرفضو بلا شبكة و بلا تخمين — السبب في `errors` و في 403
+        return "config_invalid"
     if not jwt_verifier_ready():
         global _VERIFIER_WARNED
         if not _VERIFIER_WARNED:
@@ -382,9 +681,18 @@ def _verify_cloudflare_jwt(request: Request, engine: Any) -> str:
     try:
         keys = _jwks(conf["jwks_url"]).get("keys") or []
     except Exception as exc:  # شبكة/JSON: نفشلو مقفولين، و نكتبو السبب
-        LOGGER.warning("cloudflare JWKS fetch failed (%s): %s", conf["jwks_url"], exc)
+        _warn_jwks_failure(conf["jwks_url"], exc)
         return "jwks_unavailable"
     jwk = next((key for key in keys if key.get("kid") == header.get("kid")), None)
+    if jwk is None:
+        # kid ما هوش في الكاش: Cloudflare دار مفاتيح التوقيع. بلا هالتحديث،
+        # التوكنات الجديدة تترد `unknown_kid` حتى تنتهي الساعة متاع الكاش.
+        try:
+            keys = _jwks(conf["jwks_url"], refresh=True).get("keys") or []
+        except Exception as exc:
+            _warn_jwks_failure(conf["jwks_url"], exc)
+            return "jwks_unavailable"
+        jwk = next((key for key in keys if key.get("kid") == header.get("kid")), None)
     if jwk is None:
         return "unknown_kid"
     audience = conf["audience"]
@@ -401,9 +709,11 @@ def _verify_cloudflare_jwt(request: Request, engine: Any) -> str:
             key,
             algorithms=["RS256"],
             issuer=f"https://{conf['team_domain']}",
-            audience=audience or None,
+            # `audience` غير فارغة دايًما هنا: إعداد بلا audience يترد قبل
+            # هالبلاصة بـ `config_invalid`، فما فمّاش «توقيع بلا فحص aud».
+            audience=audience,
             leeway=_JWT_LEEWAY,
-            options={"verify_aud": bool(audience), "require": ["exp", "iat", "iss"]},
+            options={"verify_aud": True, "require": ["exp", "iat", "iss"]},
         )
     except jwt.ExpiredSignatureError:
         return "expired"
@@ -477,20 +787,40 @@ def trust_reason(request: Request, engine: Any) -> str:
     صريح في `security.trusted_proxies`).
 
     نفس الترتيب اللي يتبعو `client_ip()` و `/api/diag`، بلا نسخة ثانية.
+
+    عندو team_domain معمّر، trusted_networks و trusted_proxies ما يتعدّاش
+    إلا كان معاهم تأكيد الهويّة متاع Cloudflare (JWT). loopback برك كمان:
+    كان هيدرات CF موجودة و ما كان تش트코인승، الطلب من 127.0.0.1 ما يعدّيش
+    محلي — هو جاي من tunnel nonemployee، و لازم ي 우유를 JWT.
     """
     host = peer_host(request)
-    if _is_loopback(host):
-        return "loopback"
     if _matches(host, trusted_proxies(engine)):
+        # trusted_proxies (مثلاً proxy صريح في الكونفيغ): نصدّقو الهيدرات
+        # فقط كان ف满意的 JWT (او header_only كي team_domain فارغ).
         return "trusted_proxies"
-    # peer من الإنترنت (حتى بـ Cf-Access / Cf-Connecting-IP) ما يتصدّقش
+    if _is_loopback(host):
+        # loopback برك: كي team_domain معمّر، لازم JWT أيضًا.
+        # بلا هالشرط، أي حدّ على نفس الجهاز ينجّم يزل hash أو يتغيير كلمة السر
+        # بسهولة عن طريق تزوّر هيدرات CF (أو حتى بلا هيدرات، wenn مؤتمر
+        # الملفات فمّاش عندو توقيع). هالشرط يضمن أن الطلب من 127.0.0.1
+        # لازم يكون عدّى على tunnel حقيقي عنده JWT صالح.
+        if cloudflare_access(engine)["team_domain"]:
+            if cloudflare_evidence(request, engine):
+                return "loopback+cf"
+            return "blocked"
+        return "loopback"
+    # peer من الإنترنت (حتى بـ Cf-Access / Cf-connecting-ip) ما يتصدّقش
     if cloudflare_evidence(request, engine) and _matches(host, trusted_networks(engine)):
         return "trusted_networks+cloudflare"
     return "blocked"
 
 
 def client_is_trusted(request: Request, engine: Any) -> bool:
-    return trust_reason(request, engine) != "blocked"
+    reason = trust_reason(request, engine)
+    # trust_reason now returns "blocked" for loopback with team_domain but no JWT.
+    # "loopback+cf" means loopback + valid JWT — that's trusted.
+    # "loopback" means loopback with no team_domain — that's trusted (header_only mode).
+    return reason != "blocked"
 
 
 def supplied_token(request: Request) -> str:
@@ -517,6 +847,27 @@ def access_gate(request: Request, engine: Any) -> str:
     return "trust" if client_is_trusted(request, engine) else "blocked"
 
 
+# شرح مختصر لكل حكم JWT: الـ 403 يقول شنوّة فشل بالضبط (aud؟ team؟ توقيع؟)،
+# ماشي «blocked» بلا سبب — الخطأ في الإعداد يتعرف من الرسالة نفسها.
+_CF_VERDICT_HINTS = {
+    "missing": "no Cf-Access-Jwt-Assertion header",
+    "expired": "the Cf-Access token is expired",
+    "bad_signature": "the token signature does not verify against the team JWKS",
+    "bad_audience": (
+        "the token audience does not match cloudflare_access.audience "
+        "(Application AUD tag)"
+    ),
+    "bad_issuer": "the token issuer does not match cloudflare_access.team_domain",
+    "unknown_kid": "the token kid is not in the team JWKS",
+    "malformed": "the Cf-Access token is malformed",
+    "bad_alg": "the Cf-Access token is not RS256",
+    "jwks_unavailable": "the team JWKS could not be fetched",
+    "verifier_unavailable": "PyJWT/cryptography is not installed",
+    "config_invalid": "cloudflare_access is incomplete — see config_errors in /api/diag",
+    "not_configured": "cloudflare_access.team_domain is empty (header_only trust mode)",
+}
+
+
 def check_api_access(request: Request, engine: Any) -> None:
     """Raise 401/403 when the caller may not touch ``/api/*``."""
     token = api_token(engine)
@@ -539,16 +890,38 @@ def check_api_access(request: Request, engine: Any) -> None:
             (request.headers.get("x-forwarded-for") or "") or "-",
             request.url.path,
         )
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=(
+        # peer داخل شبكة موثوقة أما الهويّة مرفوضة: المشكل في التوكن ولا في
+        # الإعداد متاعو، ماشي في العنوان — الرسالة تقول أي إعداد ما تطابقش.
+        in_range = (
+            _is_loopback(peer)
+            or _matches(peer, trusted_proxies(engine))
+            or _matches(peer, trusted_networks(engine))
+        )
+        hint = _CF_VERDICT_HINTS.get(cf_verdict, "")
+        if in_range and cloudflare_access(engine)["team_domain"]:
+            detail = (
+                "API is not reachable from this peer: Cloudflare identity rejected "
+                f"({cf_verdict}{' — ' + hint if hint else ''}). "
+                f"Peer {peer} is inside the trusted network, so the request reaches "
+                "the gate: what failed is the Cf-Access identity (team_domain / "
+                "audience / signature / expiry), not the address."
+            )
+        else:
+            detail = (
                 f"API is not reachable from this address (peer {peer}, "
                 f"cloudflare identity: {cf_verdict}). "
                 "Traffic must come from loopback, from an internal network or "
                 "security.trusted_networks with Cloudflare headers, or from "
                 "security.trusted_proxies. Otherwise set security.api_token "
                 "(GENIO_API_TOKEN)."
-            ),
+            )
+        # إعداد التحقّق الناقص/الغالط = 403 مفهوم، ماشي «blocked» بلا سبب
+        errors = cloudflare_access(engine)["errors"]
+        if errors:
+            detail += " Trust config: " + "; ".join(errors) + "."
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=detail,
         )
 
 
