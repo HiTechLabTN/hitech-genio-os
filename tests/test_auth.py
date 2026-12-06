@@ -14,6 +14,18 @@ REGISTER = "/api/auth/register"
 OWNER_EMAILS = ("azmi@hitech.tn", "azmi.hitech@gmail.com")
 
 
+def _owner_emails_from_config():
+    """Owner emails visibles pour les tests (depuis `core.auth.owner_emails()`).
+
+    Cela refléte ce que le serveur de production lit depuis
+    `GENIO_OWNER_EMAILS` (ou `DEFAULT_OWNER_EMAILS` quand la variable est vide).
+    Sur les tests on ne définit jamais `GENIO_OWNER_EMAILS`, donc la liste
+    figée par défaut ci-dessus reste la référence.
+    """
+    import core.auth as auth_core
+    return auth_core.owner_emails()
+
+
 def _bootstrap(client, email="owner@hitech.tn", password=PASSWORD):
     return client.post(
         "/api/auth/bootstrap",
@@ -33,7 +45,7 @@ def _create_member(owner_client, email, role="member", password=PASSWORD):
     )
 
 
-def test_bootstrap_creates_owner_once(server):
+def test_bootstrap_creates_owner_once(server, legacy_header_trust):
     client = api_client(server)
     response = _bootstrap(client)
     assert response.status_code == 200, response.text
@@ -57,7 +69,7 @@ def _register(client, email, password=PASSWORD, name="", headers=None):
     )
 
 
-def test_a_new_user_can_register_with_an_email(server):
+def test_a_new_user_can_register_with_an_email(server, legacy_header_trust):
     """بعد المالك الأوّل: أي حدّ يسجّل بالإيميل، يولّي عضو و يدخل مباشرة."""
     _bootstrap(api_client(server))
     client = api_client(server)
@@ -73,7 +85,7 @@ def test_a_new_user_can_register_with_an_email(server):
 
 
 @pytest.mark.parametrize("email", OWNER_EMAILS)
-def test_the_platform_owner_emails_register_as_owner(server, email):
+def test_the_platform_owner_emails_register_as_owner(server, legacy_header_trust, email):
     """`azmi@hitech.tn` و `azmi.hitech@gmail.com` = owner (يعني admin) من أوّل تسجيل."""
     _bootstrap(api_client(server))
     client = api_client(server)  # loopback: الحقّ في إنشاء إيميل مالك
@@ -96,7 +108,7 @@ TUNNEL_HEADERS = {"CF-Connecting-IP": "41.226.10.7", "CF-Ray": "8a1b2c3d4e5f-TUN
 def test_an_owner_address_cannot_be_claimed_from_a_remote_peer(
     server, legacy_header_trust
 ):
-    """peer موثوق من بعيد ما ينجّمش يسجّل بإيميل المالك و ياخذ المنصّة."""
+    """peer موثوق من بعيد ما ينجّمش يسجّل بإيميل المالك و ياخذ المنصة."""
     _bootstrap(api_client(server))
     remote = api_client(server, TUNNEL)
 
@@ -124,7 +136,7 @@ def test_the_bootstrap_token_lets_a_remote_peer_create_an_owner(
     assert response.json()["user"]["role"] == "owner"
 
 
-def test_registration_requires_the_first_owner_to_exist(server):
+def test_registration_requires_the_first_owner_to_exist(server, legacy_header_trust):
     """قبل المالك الأوّل: تسجيل عادي = 409، ما نخلقوش حساب بلا bootstrap."""
     response = _register(api_client(server), "first@hitech.tn")
     assert response.status_code == 409, response.text
@@ -132,7 +144,7 @@ def test_registration_requires_the_first_owner_to_exist(server):
     assert _login(api_client(server), "first@hitech.tn").status_code == 401
 
 
-def test_registering_the_same_email_twice_is_refused(server):
+def test_registering_the_same_email_twice_is_refused(server, legacy_header_trust):
     _bootstrap(api_client(server))
     assert _register(api_client(server), "dup@hitech.tn").status_code == 200
 
@@ -141,8 +153,8 @@ def test_registering_the_same_email_twice_is_refused(server):
     assert "مستعمل" in again.json()["error"]
 
 
-def test_admin_creates_the_platform_addresses_as_owner_by_default(server):
-    """الإداري بلا `role`: إيميل المنصّة = owner، غيره = member."""
+def test_admin_creates_the_platform_addresses_as_owner_by_default(server, legacy_header_trust):
+    """الإداري بلا `role`: إيميل المنصة = owner، غيره = member."""
     owner = api_client(server)
     owner.csrf = _bootstrap(owner).json()["csrf"]
 
@@ -201,7 +213,7 @@ def _db_admin(server, email):
         return int(row["is_admin"]) if row else None
 
 
-def test_a_new_account_is_not_admin_in_the_database(server):
+def test_a_new_account_is_not_admin_in_the_database(server, legacy_header_trust):
     """الحساب العادي: member، و `is_admin` مسجّلة 0 (ماشي غير «ماشي owner»)."""
     _bootstrap(api_client(server))
     client = api_client(server)
@@ -215,8 +227,8 @@ def test_a_new_account_is_not_admin_in_the_database(server):
     assert _db_admin(server, "plain-roles@hitech.tn") == 0
 
 
-def test_a_platform_address_is_stored_as_owner_and_admin(server):
-    """إيميل المنصّة: owner في `role` و admin في `is_admin`، و الاتنين في الحالة."""
+def test_a_platform_address_is_stored_as_owner_and_admin(server, legacy_header_trust):
+    """إيميل المنصة: owner trong `role` et admin trong `is_admin`, و الاتنين trong الحالة."""
     _bootstrap(api_client(server))
     client = api_client(server)
 
@@ -244,7 +256,7 @@ CF_TRANSPORT = {
 }
 
 
-def test_a_loopback_request_through_the_tunnel_is_not_local(server):
+def test_a_loopback_request_through_the_tunnel_is_not_local(server, legacy_header_trust):
     """peer loopback + هيدرات Cloudflare = طلب بعيد: ما ياخذش إيميل مالك."""
     _bootstrap(api_client(server))
     client = api_client(server)  # peer = 127.0.0.1
@@ -262,7 +274,7 @@ def test_a_loopback_request_through_the_tunnel_is_not_local(server):
     assert allowed.json()["user"]["role"] == "member"
 
 
-def test_a_forged_access_jwt_header_does_not_make_the_request_local(server):
+def test_a_forged_access_jwt_header_does_not_make_the_request_local(server, legacy_header_trust):
     """حتى كان الهيدر غير صالح، وجودو كافي باش الطلب ما يعدّيش محلي."""
     _bootstrap(api_client(server))
     denied = _register(
@@ -274,8 +286,8 @@ def test_a_forged_access_jwt_header_does_not_make_the_request_local(server):
     assert _db_role(server, OWNER_EMAILS[0]) is None
 
 
-def test_a_legacy_member_with_a_platform_email_is_promoted_on_login(server):
-    """حساب قديم بإيميل منصّة (member): مجرّد الدخول يرقّيه owner + admin."""
+def test_a_legacy_member_with_a_platform_email_is_promoted_on_login(server, legacy_header_trust):
+    """حساب قديم بإيميل منصة (member): مجرّد الدخول يرقّيه owner + admin."""
     _bootstrap(api_client(server))
     _insert_legacy_member(server, OWNER_EMAILS[0])
     assert _db_role(server, OWNER_EMAILS[0]) == "member"
@@ -286,10 +298,10 @@ def test_a_legacy_member_with_a_platform_email_is_promoted_on_login(server):
     assert response.json()["user"]["role"] == "owner"
     assert _db_role(server, OWNER_EMAILS[0]) == "owner"
 
-    client.get("/api/admin/users").status_code == 200
+    assert client.get("/api/admin/users").status_code == 200
 
 
-def test_an_open_session_is_promoted_even_before_the_next_login(server):
+def test_an_open_session_is_promoted_even_before_the_next_login(server, legacy_header_trust):
     """جلسة مفتوحة على حساب قديم: أوّل طلب يعاود يقرا الدور من القاعدة و يرقّيه."""
     from core import db as db_core
 
@@ -302,7 +314,7 @@ def test_an_open_session_is_promoted_even_before_the_next_login(server):
     client.csrf = logged.json()["csrf"]
     assert client.get("/api/me").json()["user"]["role"] == "member"
 
-    # الحساب تبدّل إيميلو لإيميل منصّة (OAuth/magic link ولا تعديل إداري).
+    # الحساب تبدّل إيميلو لإيميل منصة (OAuth/magic link ولا تعديل إداري).
     with db_core.get_db() as conn:
         conn.execute(
             "UPDATE users SET email = ? WHERE email = ?",
@@ -316,8 +328,8 @@ def test_an_open_session_is_promoted_even_before_the_next_login(server):
     assert client.get("/api/admin/users").status_code == 200
 
 
-def test_admin_create_cannot_downgrade_a_platform_address(server):
-    """حتى لو الإداري طلب `role=member`، إيميل المنصّة يتخلق owner."""
+def test_admin_create_cannot_downgrade_a_platform_address(server, legacy_header_trust):
+    """حتى لو الإداري طلب `role=member`، إيميل المنصة يتخلق owner."""
     owner = api_client(server)
     owner.csrf = _bootstrap(owner).json()["csrf"]
 
@@ -330,7 +342,7 @@ def test_admin_create_cannot_downgrade_a_platform_address(server):
     assert created.json()["user"]["role"] == "owner"
 
 
-def test_a_platform_address_cannot_be_demoted(server):
+def test_a_platform_address_cannot_be_demoted(server, legacy_header_trust):
     owner = api_client(server)
     owner.csrf = _bootstrap(owner).json()["csrf"]
     created = owner.post(
@@ -349,7 +361,7 @@ def test_a_platform_address_cannot_be_demoted(server):
     assert _db_role(server, OWNER_EMAILS[1]) == "owner"
 
 
-def test_is_admin_cannot_drift_from_the_role(server):
+def test_is_admin_cannot_drift_from_the_role(server, legacy_header_trust):
     """`is_admin` مرآة للدور: القاعدة ترفض أي كتابة تخالف، و`set_role` وحدها تكتب الزوج."""
     import sqlite3
 
@@ -379,13 +391,13 @@ def test_is_admin_cannot_drift_from_the_role(server):
             auth_core.set_role(conn, owner_id, "boss")
 
 
-def test_short_password_is_rejected(server):
+def test_short_password_is_rejected(server, legacy_header_trust):
     response = _bootstrap(api_client(server), password="short")
     assert response.status_code == 400
     assert "8" in response.json()["error"]
 
 
-def test_session_is_required_once_accounts_exist(server):
+def test_session_is_required_once_accounts_exist(server, legacy_header_trust):
     _bootstrap(api_client(server))
 
     anonymous = api_client(server)
@@ -394,7 +406,7 @@ def test_session_is_required_once_accounts_exist(server):
     assert anonymous.post("/api/file/read", json={"path": "config.json"}).status_code == 401
 
 
-def test_login_and_me(server):
+def test_login_and_me(server, legacy_header_trust):
     _bootstrap(api_client(server))
 
     client = api_client(server)
@@ -410,7 +422,7 @@ def test_login_and_me(server):
     assert me.json()["profile"]["persona_pack"] == "chat_general"
 
 
-def test_logout_clears_session(server):
+def test_logout_clears_session(server, legacy_header_trust):
     client = api_client(server)
     client.csrf = _bootstrap(client).json()["csrf"]
     assert client.get("/api/me").status_code == 200
@@ -429,7 +441,7 @@ def _change_password(client, current, new, csrf=None):
     )
 
 
-def test_a_user_can_change_their_password(server):
+def test_a_user_can_change_their_password(server, legacy_header_trust):
     """بكلمة السر القديمة: التبديل ينجح، القديمة ما تعاودش تدخل، الجديدة تدخل."""
     client = api_client(server)
     client.csrf = _bootstrap(client).json()["csrf"]
@@ -444,7 +456,7 @@ def test_a_user_can_change_their_password(server):
     assert relogged.json()["user"]["role"] == "owner"
 
 
-def test_password_change_needs_the_current_password(server):
+def test_password_change_needs_the_current_password(server, legacy_header_trust):
     client = api_client(server)
     client.csrf = _bootstrap(client).json()["csrf"]
 
@@ -454,7 +466,7 @@ def test_password_change_needs_the_current_password(server):
     assert _login(api_client(server), "owner@hitech.tn", PASSWORD).status_code == 200
 
 
-def test_password_change_rejects_a_short_password(server):
+def test_password_change_rejects_a_short_password(server, legacy_header_trust):
     client = api_client(server)
     client.csrf = _bootstrap(client).json()["csrf"]
 
@@ -463,13 +475,13 @@ def test_password_change_rejects_a_short_password(server):
     assert _login(api_client(server), "owner@hitech.tn", PASSWORD).status_code == 200
 
 
-def test_password_change_requires_a_session(server):
+def test_password_change_requires_a_session(server, legacy_header_trust):
     _bootstrap(api_client(server))
     anonymous = api_client(server)
     assert _change_password(anonymous, PASSWORD, "new-owner-pass").status_code == 401
 
 
-def test_password_change_revokes_the_other_sessions(server):
+def test_password_change_revokes_the_other_sessions(server, legacy_header_trust):
     first = api_client(server)
     first.csrf = _bootstrap(first).json()["csrf"]
     second = api_client(server)
@@ -482,7 +494,7 @@ def test_password_change_revokes_the_other_sessions(server):
     assert first.get("/api/me").status_code == 200
 
 
-def test_mutations_require_csrf(server):
+def test_mutations_require_csrf(server, legacy_header_trust):
     client = api_client(server)
     response = _bootstrap(client)
     csrf = response.json()["csrf"]
@@ -499,7 +511,7 @@ def test_mutations_require_csrf(server):
     assert allowed.status_code == 200
 
 
-def test_two_users_do_not_see_each_other(server):
+def test_two_users_do_not_see_each_other(server, legacy_header_trust):
     owner = api_client(server)
     csrf = _bootstrap(owner).json()["csrf"]
     owner.csrf = csrf
@@ -526,7 +538,7 @@ def test_two_users_do_not_see_each_other(server):
     assert me["user"]["workspace_slug"] != owner.get("/api/me").json()["user"]["workspace_slug"]
 
 
-def test_admin_sees_all_users_but_viewer_does_not(server):
+def test_admin_sees_all_users_but_viewer_does_not(server, legacy_header_trust):
     owner = api_client(server)
     owner.csrf = _bootstrap(owner).json()["csrf"]
     _create_member(owner, "admin@hitech.tn", role="admin")
@@ -546,7 +558,7 @@ def test_admin_sees_all_users_but_viewer_does_not(server):
     assert viewer.get("/api/admin/users").status_code == 403
 
 
-def test_only_owner_changes_roles(server):
+def test_only_owner_changes_roles(server, legacy_header_trust):
     owner = api_client(server)
     owner.csrf = _bootstrap(owner).json()["csrf"]
     _create_member(owner, "admin@hitech.tn", role="admin")
@@ -571,7 +583,7 @@ def test_only_owner_changes_roles(server):
     assert promoted.json()["user"]["role"] == "admin"
 
 
-def test_status_gate_drives_the_ui(server):
+def test_status_gate_drives_the_ui(server, legacy_header_trust):
     anonymous = api_client(server)
     fresh = anonymous.get("/api/auth/status").json()
     assert fresh["bootstrapped"] is False
@@ -606,7 +618,7 @@ def test_ui_assets_are_served(server):
     assert 'id="gioOnboarding"' in html
 
 
-def test_profile_can_be_updated(server):
+def test_profile_can_be_updated(server, legacy_header_trust):
     client = api_client(server)
     client.csrf = _bootstrap(client).json()["csrf"]
 

@@ -39,6 +39,7 @@ AUTH_ROUTES = (
     "/api/approvals/{approval_id}/decide",
     "/api/audit",
     "/api/auth/logout",
+    "/api/auth/password",
     "/api/auth/sessions",
     "/api/auth/sessions/revoke",
     "/api/config",
@@ -120,6 +121,8 @@ MEMBER_ROUTES = {
     ("GET", "/api/approvals"),
     ("POST", "/api/approvals/{approval_id}/decide"),
     ("POST", "/api/auth/logout"),
+    # كل مستعمل داخل يبدّل كلمة سرو هو برك (بكلمة السر القديمة)، بلا دور منصّة.
+    ("POST", "/api/auth/password"),
     ("GET", "/api/auth/sessions"),
     ("POST", "/api/auth/sessions/revoke"),
     ("POST", "/api/config"),

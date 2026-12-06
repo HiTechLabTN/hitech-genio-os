@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
 import re
 import secrets
 import sqlite3
@@ -27,21 +28,16 @@ ROLE_LABELS = {
     "viewer": "مشاهد",
 }
 
-# إيميلات المنصّة: كي تتسجّل ولا تتخلق، تولّي مالك/مدير أوتوماتيكيًا —
-# "owner" في `ROLES` أعلى رتبة، يعني admin زادة (has_role(owner, "admin")).
-# أي إيميل آخر يولّي عضو عادي (`member`).
 DEFAULT_OWNER_EMAILS = (
     "azmi@hitech.tn",
     "azmi.hitech@gmail.com",
 )
-
 
 SESSION_COOKIE = "genio_session"
 CSRF_HEADER = "X-Genio-CSRF"
 SESSION_TTL = 7 * 24 * 3600
 MIN_PASSWORD_LENGTH = 8
 
-# Brute-force protection: 5 failures inside 15 minutes lock the email for 15.
 LOGIN_MAX_ATTEMPTS = 5
 LOGIN_WINDOW = 15 * 60
 LOGIN_LOCKOUT = 15 * 60
@@ -51,6 +47,36 @@ _SCRYPT = {"n": 2**14, "r": 8, "p": 1, "dklen": 32}
 
 class AuthError(Exception):
     """Raised for invalid credentials or refused role changes."""
+
+
+def _read_env_owner_emails() -> Optional[List[str]]:
+    """Lire GENIO_OWNER_EMAILS depuis l'environnement au démarrage.
+
+    Valeur attendue : liste d'adresses séparées par des virgules ou espaces.
+    Retourne None si la variable n'est pas paramétrée.
+    """
+    raw = os.environ.get("GENIO_OWNER_EMAILS")
+    if not raw:
+        return None
+    emails = []
+    for part in re.split(r"[,\s]+", raw):
+        part = part.strip()
+        if part and "@" in part:
+            emails.append(part.lower())
+    return emails if emails else None
+
+
+def owner_emails() -> List[str]:
+    """Liste courante des adresses owner (lue une fois au démarrage).
+
+   Cette fonction est appelée par `default_role_for_email` et les autres
+    fonctions d'auth ; elle retourne la valeur issue de
+    `GENIO_OWNER_EMAILS` si définie, sinon DEFAULT_OWNER_EMAILS.
+    """
+    env_emails = _read_env_owner_emails()
+    if env_emails:
+        return env_emails
+    return list(DEFAULT_OWNER_EMAILS)
 
 
 # ---------------------------------------------------------------------------
@@ -127,9 +153,6 @@ def public_user(row: sqlite3.Row | Dict[str, Any]) -> Dict[str, Any]:
     data = dict(row)
     data.pop("password_hash", None)
     role = str(data.get("role") or "")
-    # `is_admin` محفوظ في الصف من قبل الـ trigger (migration 6) و `set_role`:
-    # القراءة من الصف مباشرة، ماشي نعيد حسابو من الدور — بهذا ما ينجّمش
-    # تناقض بين `role` و `is_admin` (و ما فمّاش حاجة لـ `admin_flag` هنا).
     data["is_admin"] = bool(data.get("is_admin"))
     data["roles"] = roles_for(role)
     return data
@@ -158,7 +181,7 @@ def list_users(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
 
 def default_role_for_email(email: str) -> str:
     """الدور الافتراضي: مالك لإيميلات المنصّة، عضو عادي لباقي الناس."""
-    return "owner" if (email or "").strip().lower() in DEFAULT_OWNER_EMAILS else "member"
+    return "owner" if (email or "").strip().lower() in owner_emails() else "member"
 
 
 def create_user(
@@ -171,8 +194,9 @@ def create_user(
     email = (email or "").strip().lower()
     if "@" not in email:
         raise AuthError("إيميل غير صحيح")
-    # إيميلات المنصّة تتخلق owner دايًما، حتى لو الطالب (admin API) طلب دورًا
-    # آخر؛ الباقي: الدور المطلوب ولا member. القاعدة في السيرفر، ماشي في الواجهة.
+    # Les adresses des propriétaires sont celles de la liste courante
+    # (lue depuis GENIO_OWNER_EMAILS ou la valeur par défaut). Le reste
+    # utilise le rôle demandé ou member.
     if default_role_for_email(email) == "owner":
         role = "owner"
     else:
@@ -207,12 +231,14 @@ def create_user(
 def ensure_platform_owner(
     conn: sqlite3.Connection, user: Optional[Dict[str, Any]]
 ) -> Optional[Dict[str, Any]]:
-    """يرفع إيميلات المنصّة لـ owner حتى كان الحساب قديم/متخلّق قبل القاعدة.
+    """يرفع أي حساب (même ancien) dont l'email figure dans la liste courante
+    des propriétaires.
 
-    تتطبّق في كل مسار يفتح جلسة (تسجيل، دخول، جلسة قائمة)، يعني OAuth ولا
-    magic link ولا حساب قديم في قاعدة البيانات كلّهم ينتهيو owner + admin.
-    بعد `set_role`، نعيد قراءة الصف من القاعدة عشان `is_admin`/`roles` يظهر
-    من القيمة المحفوظة (ماشي نعيد حسابها من الدور بيد).
+    이طبق dans chaque chemin qui ouvre une session (inscription, connexion,
+    session existante) afin que tous les comptes avec une adresse du nouveau
+    propriétaire soient owner + admin.
+    Après `set_role`, on relit l'entrée de la base pour que `is_admin`/`roles`
+    proviennent de la valeur écrite (pas d'un recalcul depuis le rôle).
     """
     if not user:
         return user
@@ -261,7 +287,6 @@ def session_user(conn: sqlite3.Connection, token: str) -> Optional[Dict[str, Any
     if float(row["expires_at"]) < time.time():
         conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
         return None
-    # جلسة مفتوحة قبل ما يتغيّر الدور: نرفعوها هنا زادة، ماشي غير في login.
     return ensure_platform_owner(conn, public_user(row))
 
 
@@ -288,7 +313,6 @@ def record_login_failure(conn: sqlite3.Connection, email: str, ip: str = "") -> 
         "INSERT INTO login_attempts (email, ip, created_at) VALUES (?, ?, ?)",
         (_email_key(email), ip or "", now),
     )
-    # Keep the table small: anything older than 4 windows is useless.
     conn.execute("DELETE FROM login_attempts WHERE created_at < ?", (now - LOGIN_WINDOW * 4,))
     return login_failure_count(conn, email)
 
@@ -316,28 +340,24 @@ def login_retry_after(conn: sqlite3.Connection, email: str) -> int:
 def clear_login_failures(conn: sqlite3.Connection, email: str) -> None:
     conn.execute("DELETE FROM login_attempts WHERE email = ?", (_email_key(email),))
 
+
 # ---------------------------------------------------------------------------
 # Auth-request throttling (register / password change) — mirrors login.
 # ---------------------------------------------------------------------------
-# Same window/lockout semantics as login, but for the unauthenticated mutating
-# auth endpoints: تسجيل و تغيير كلمة السر. They are reachable without a session,
-# so they are the ones that admit guessing (the current password) and looping
-# registrations. Rate is capped per visitor IP and per email, like login.
 _MUTATING_AUTH_MAX_ATTEMPTS = LOGIN_MAX_ATTEMPTS
 _MUTATING_AUTH_WINDOW = LOGIN_WINDOW
 _MUTATING_AUTH_LOCKOUT = LOGIN_LOCKOUT
 
 
 def record_mutating_auth_failure(conn: sqlite3.Connection, email: str, ip: str) -> int:
-    """Record a failed mutating-auth attempt (register / password) and return
-    the count inside the window (per IP + per email, as login does)."""
+    """Record un échec d'authentification muattante (inscription / mot de passe) et retourner
+    le nombre dans la fenêtre (par IP + par email, comme pour la connexion)."""
     now = time.time()
     key = _email_key(email) or "_no_email_"
     conn.execute(
         "INSERT INTO login_attempts (email, ip, action, created_at) VALUES (?, ?, ?, ?)",
         (key, ip, "mutating_auth", now),
     )
-    # Keep the table small: anything older than 4 windows is useless.
     conn.execute(
         "DELETE FROM login_attempts WHERE created_at < ?", (now - _MUTATING_AUTH_WINDOW * 4,)
     )
@@ -415,7 +435,6 @@ def authenticate(conn: sqlite3.Connection, email: str, password: str) -> Optiona
     row = get_user_by_email(conn, email)
     if row is None or not verify_password(password or "", row["password_hash"]):
         return None
-    # حساب قديم بإيميل منصّة (member مثلاً): الدخول يرقّيه owner + admin.
     return ensure_platform_owner(conn, row)
 
 
