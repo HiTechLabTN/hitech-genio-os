@@ -1,13 +1,19 @@
 """Auth, profile and admin endpoints — Plan v1 §4.1 / §5.
 
-Bootstrap model: until the first account exists the platform runs exactly as
-before (single local operator, already gated to loopback by Phase 0). Creating
-the first account turns sessions on for every ``/api`` route.
+Bootstrap model: until the first account exists there is no session to check,
+so ``/api/auth/bootstrap`` is what turns the platform into a multi-user one.
+That privilege is **not** for any peer: it is allowed from loopback, or from a
+remote peer that presents ``GENIO_BOOTSTRAP_TOKEN`` (``/etc/genio-os/genio.env``,
+chmod 600, ``X-Genio-Bootstrap-Token`` header). Before the first account, every
+other ``/api`` route is closed the same way — a trusted tunnel peer may load the
+login screen (``/api/auth/*``, ``/api/i18n/*``) but not the data API.
 """
 
 from __future__ import annotations
 
 import hmac
+import ipaddress
+import os
 import time
 from typing import Any, Dict, Optional
 
@@ -16,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from core import auth as auth_core
 from core import proxy
+from core import security
 from core.auth import CSRF_HEADER, SESSION_COOKIE, AuthError
 from core.db import get_db
 
@@ -23,12 +30,30 @@ router = APIRouter(prefix="/api", tags=["auth"])
 
 # Reachable without a session (login itself, the one-time bootstrap, and the
 # UI catalogue the login screen needs before anyone is signed in).
-PUBLIC_PATHS = {"/api/auth/login", "/api/auth/bootstrap", "/api/auth/status"}
+PUBLIC_PATHS = {
+    "/api/auth/login",
+    "/api/auth/bootstrap",
+    "/api/auth/register",
+    "/api/auth/status",
+}
 PUBLIC_PREFIXES = ("/api/i18n",)
 MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
+# أوّل حساب = أوّل `owner`، يعني ملكية المنصّة كاملة. قبل هالمصلحة كان
+# `/api/auth/bootstrap` مفتوح لأي peer موثوق (شبكة داخلية، tunnel، عضو في نفس
+# تطبيق Access): اللي يوصّل أوّل يولّي مالك. توّا الحقّ في الإنشاء يتعطى
+# لـ loopback، ولا لبعيد عندو التوكن اللي يكتبو الانستالر في genio.env (600).
+BOOTSTRAP_TOKEN_ENV = "GENIO_BOOTSTRAP_TOKEN"
+BOOTSTRAP_TOKEN_HEADER = "X-Genio-Bootstrap-Token"
+
 
 class BootstrapRequest(BaseModel):
+    email: str
+    password: str
+    display_name: str = ""
+
+
+class RegisterRequest(BaseModel):
     email: str
     password: str
     display_name: str = ""
@@ -49,11 +74,52 @@ def _client_ip(request: Request) -> str:
     return proxy.client_ip(request)
 
 
+def _is_loopback_peer(request: Request) -> bool:
+    """الطلب جاي من نفس الجهاز؟ (127.0.0.1، ::1) — peer الـ TCP، ماشي الهيدرات."""
+    try:
+        return ipaddress.ip_address(proxy.peer_host(request)).is_loopback
+    except ValueError:
+        return False
+
+
+def bootstrap_token() -> str:
+    """التوكن لمرّة وحدة من البيئة (genio.env 600)؛ فارغ = ما فمّاش باب بعيد."""
+    return (os.environ.get(BOOTSTRAP_TOKEN_ENV) or "").strip()
+
+
+def bootstrap_source(request: Request) -> Optional[str]:
+    """من وين يجي الحقّ في إنشاء أوّل حساب: "loopback"، "token"، ولا None."""
+    if _is_loopback_peer(request):
+        return "loopback"
+    expected = bootstrap_token()
+    supplied = (request.headers.get(BOOTSTRAP_TOKEN_HEADER) or "").strip()
+    if expected and supplied and hmac.compare_digest(
+        supplied.encode(), expected.encode()
+    ):
+        return "token"
+    return None
+
+
+def require_bootstrap_right(request: Request) -> str:
+    """يرمي 403 كان الطالب ما عندوش حقّ أوّل حساب (و يرجّع المصدر كان عندو)."""
+    source = bootstrap_source(request)
+    if source:
+        return source
+    raise HTTPException(
+        status.HTTP_403_FORBIDDEN,
+        "the first account can only be created from the server itself (loopback). "
+        f"To bootstrap from a remote peer, set {BOOTSTRAP_TOKEN_ENV} in "
+        "/etc/genio-os/genio.env (chmod 600) and send it in the "
+        f"{BOOTSTRAP_TOKEN_HEADER} header.",
+    )
+
+
 class CreateUserRequest(BaseModel):
     email: str
     password: str
     display_name: str = ""
-    role: str = "member"
+    # بلا دور: إيميلات المنصّة (DEFAULT_OWNER_EMAILS) تولّي owner، الباقي member
+    role: Optional[str] = None
 
 
 class RoleUpdateRequest(BaseModel):
@@ -94,7 +160,15 @@ def enforce(request: Request, user: Optional[Dict[str, Any]]) -> None:
         return
     with get_db() as conn:
         if auth_core.user_count(conn) == 0:
-            return  # bootstrap mode
+            # bootstrap mode: ما فمّاش جلسة (ما فمّاش مستعملين)، أما ماشي لأي
+            # peer. المسارات العمومية (status، i18n، bootstrap) عدّات قبل هالمكا.
+            # استثناء واحد: `api_token` معمّر و الطالب عندو (بوّابة
+            # check_api_access سبقتنا و تحقّقت) — هذا إذن صريح من المشغّل،
+            # و كان حبسنا نكسّرو سكربتاته. إنشاء المالك يبقى loopback/توكن.
+            if security.api_token(proxy.engine(request)):
+                return
+            require_bootstrap_right(request)
+            return
     if user is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "authentication required")
     if request.method in MUTATING_METHODS:
@@ -147,6 +221,8 @@ def auth_status(request: Request):
 
 @router.post("/auth/bootstrap")
 def bootstrap(payload: BootstrapRequest, request: Request, response: Response):
+    # قبل ما نتأكّدو واش فمّاش حساب: الحقّ في الإنشاء من loopback ولا بالتوكن
+    source = require_bootstrap_right(request)
     with get_db() as conn:
         if auth_core.user_count(conn) > 0:
             raise HTTPException(status.HTTP_409_CONFLICT, "already bootstrapped")
@@ -157,7 +233,55 @@ def bootstrap(payload: BootstrapRequest, request: Request, response: Response):
         except AuthError as exc:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
         session = auth_core.create_session(conn, user["id"])
-        auth_core.audit(conn, "auth.bootstrap", user_id=user["id"], actor=user["email"])
+        auth_core.audit(
+            conn, "auth.bootstrap", user_id=user["id"], actor=user["email"], detail=f"source={source}"
+        )
+    _set_session(response, session, request)
+    return _session_payload(user, session, request)
+
+
+@router.post("/auth/register")
+def register(payload: RegisterRequest, request: Request, response: Response):
+    """تسجيل حساب جديد بالإيميل — بلا جلسة، من peer موثوق برك (بوّابة `/api`).
+
+    الدور يجي من الإيميل: `azmi@hitech.tn` و `azmi.hitech@gmail.com` = owner
+    (يعني admin زادة)، أي إيميل آخر = member. إيميلات المالكين ما يتسجّلوش
+    من بعيد بالكتابة وحدها: يلزم loopback ولا `GENIO_BOOTSTRAP_TOKEN`، وإلا
+    أي حدّ على الشبكة ينجّم يسجّل بالإيميل هذا و ياخذ المنصّة.
+    """
+    email = (payload.email or "").strip().lower()
+    role = auth_core.default_role_for_email(email)
+    if role == "owner":
+        try:
+            require_bootstrap_right(request)
+        except HTTPException:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                f"{email} is a platform owner address: create it from the server "
+                f"itself (loopback) or with {BOOTSTRAP_TOKEN_ENV} in the "
+                f"{BOOTSTRAP_TOKEN_HEADER} header.",
+            )
+    with get_db() as conn:
+        if auth_core.user_count(conn) == 0:
+            # أوّل حساب يبقى عبر bootstrap: دور owner محسوب، ماشي مسجّل بالإيميل
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "ما فمّاش حتى حساب: اعمل حساب المالك الأوّل عبر /api/auth/bootstrap",
+            )
+        try:
+            user = auth_core.create_user(
+                conn, email, payload.password, payload.display_name, role=role
+            )
+        except AuthError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
+        session = auth_core.create_session(conn, user["id"])
+        auth_core.audit(
+            conn,
+            "auth.register",
+            user_id=user["id"],
+            actor=user["email"],
+            detail=f"role={user['role']}",
+        )
     _set_session(response, session, request)
     return _session_payload(user, session, request)
 
@@ -336,6 +460,15 @@ def admin_set_role(user_id: int, payload: RoleUpdateRequest, request: Request):
         target = auth_core.get_user(conn, user_id)
         if target is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "المستعمل ما موجودش")
+        # إيميلات المنصّة تبقى owner + admin دايمًا: ما تتخفّضش حتى من owner آخر.
+        if (
+            auth_core.default_role_for_email(str(target.get("email") or "")) == "owner"
+            and payload.role != "owner"
+        ):
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "platform owner addresses always stay owner + admin",
+            )
         conn.execute("UPDATE users SET role = ? WHERE id = ?", (payload.role, user_id))
         auth_core.audit(
             conn,

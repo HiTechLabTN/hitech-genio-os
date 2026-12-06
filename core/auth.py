@@ -26,6 +26,15 @@ ROLE_LABELS = {
     "viewer": "مشاهد",
 }
 
+# إيميلات المنصّة: كي تتسجّل ولا تتخلق، تولّي مالك/مدير أوتوماتيكيًا —
+# "owner" في `ROLES` أعلى رتبة، يعني admin زادة (has_role(owner, "admin")).
+# أي إيميل آخر يولّي عضو عادي (`member`).
+DEFAULT_OWNER_EMAILS = (
+    "azmi@hitech.tn",
+    "azmi.hitech@gmail.com",
+)
+
+
 SESSION_COOKIE = "genio_session"
 CSRF_HEADER = "X-Genio-CSRF"
 SESSION_TTL = 7 * 24 * 3600
@@ -112,16 +121,28 @@ def list_users(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
     return [public_user(row) for row in rows]
 
 
+def default_role_for_email(email: str) -> str:
+    """الدور الافتراضي: مالك لإيميلات المنصّة، عضو عادي لباقي الناس."""
+    return "owner" if (email or "").strip().lower() in DEFAULT_OWNER_EMAILS else "member"
+
+
 def create_user(
     conn: sqlite3.Connection,
     email: str,
     password: str,
     display_name: str = "",
-    role: str = "member",
+    role: Optional[str] = None,
 ) -> Dict[str, Any]:
     email = (email or "").strip().lower()
     if "@" not in email:
         raise AuthError("إيميل غير صحيح")
+    # بلا دور صريح: إيميلات المنصّة تولّي owner، الباقي member.
+    # إيميلات المنصّة ما تنجّمش تتخلق بأقل من owner حتى لو الطالب طلب دورًا
+    # آخر (admin API مثلاً): القاعدة تتطبّق في السيرفر، ماشي في الواجهة.
+    default_role = default_role_for_email(email)
+    role = (role or "").strip() or default_role
+    if default_role == "owner":
+        role = "owner"
     if role not in ROLE_RANK:
         raise AuthError(f"دور غير معروف: {role}")
     if conn.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
@@ -145,6 +166,26 @@ def create_user(
         (cursor.lastrowid, time.time()),
     )
     return get_user(conn, int(cursor.lastrowid)) or {}
+
+
+def ensure_platform_owner(
+    conn: sqlite3.Connection, user: Optional[Dict[str, Any]]
+) -> Optional[Dict[str, Any]]:
+    """يرفع إيميلات المنصّة لـ owner حتى كان الحساب قديم/متخلّق قبل القاعدة.
+
+    تتطبّق في كل مسار يفتح جلسة (تسجيل، دخول، جلسة قائمة)، يعني OAuth ولا
+    magic link ولا حساب قديم في قاعدة البيانات كلّهم ينتهيو owner + admin.
+    """
+    if not user:
+        return user
+    if default_role_for_email(str(user.get("email") or "")) != "owner":
+        return user
+    if str(user.get("role") or "") == "owner":
+        return user
+    conn.execute("UPDATE users SET role = 'owner' WHERE id = ?", (user["id"],))
+    promoted = dict(user)
+    promoted["role"] = "owner"
+    return promoted
 
 
 def default_profile(conn: sqlite3.Connection, user_id: int) -> Dict[str, Any]:
@@ -184,7 +225,8 @@ def session_user(conn: sqlite3.Connection, token: str) -> Optional[Dict[str, Any
     if float(row["expires_at"]) < time.time():
         conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
         return None
-    return public_user(row)
+    # جلسة مفتوحة قبل ما يتغيّر الدور: نرفعوها هنا زادة، ماشي غير في login.
+    return ensure_platform_owner(conn, public_user(row))
 
 
 def delete_session(conn: sqlite3.Connection, token: str) -> None:
@@ -286,7 +328,8 @@ def authenticate(conn: sqlite3.Connection, email: str, password: str) -> Optiona
     row = get_user_by_email(conn, email)
     if row is None or not verify_password(password or "", row["password_hash"]):
         return None
-    return public_user(row)
+    # حساب قديم بإيميل منصّة (member مثلاً): الدخول يرقّيه owner + admin.
+    return ensure_platform_owner(conn, public_user(row))
 
 
 # ---------------------------------------------------------------------------
