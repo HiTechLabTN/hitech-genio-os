@@ -64,6 +64,11 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class PasswordChangeRequest(BaseModel):
+    current_password: str
+    new_password: str
+
+
 class SessionRevokeRequest(BaseModel):
     id: Optional[str] = None
     all_others: bool = False
@@ -269,6 +274,10 @@ def register(payload: RegisterRequest, request: Request, response: Response):
     (يعني admin زادة)، أي إيميل آخر = member. إيميلات المالكين ما يتسجّلوش
     من بعيد بالكتابة وحدها: يلزم loopback ولا `GENIO_BOOTSTRAP_TOKEN`، وإلا
     أي حدّ على الشبكة ينجّم يسجّل بالإيميل هذا و ياخذ المنصّة.
+
+    الحد الأقصى: نفس حدّ الدخول (5 محاولات/15 دقيقة)، و بالعرضة
+    و الإيميل معًا، باش ما ينجّمش أحد يجرّب يسجّل بحسابات كثيرة أو ياخذ
+    موقع مالك بواسطة التكرار.
     """
     email = (payload.email or "").strip().lower()
     role = auth_core.default_role_for_email(email)
@@ -289,12 +298,47 @@ def register(payload: RegisterRequest, request: Request, response: Response):
                 status.HTTP_409_CONFLICT,
                 "ما فمّاش حتى حساب: اعمل حساب المالك الأوّل عبر /api/auth/bootstrap",
             )
+        wait = auth_core.mutating_auth_retry_after(conn, email, proxy.client_ip(request))
+        if wait > 0:
+            auth_core.audit(
+                conn,
+                "auth.register",
+                actor=email,
+                status="rate_limited",
+                detail=f"retry_after={wait}",
+            )
+            conn.commit()
+            raise HTTPException(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                f"كثيرة جدًا — عاود بعد {wait} ثانية",
+                headers={"Retry-After": str(wait)},
+            )
         try:
             user = auth_core.create_user(
                 conn, email, payload.password, payload.display_name
             )
         except AuthError as exc:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
+            failures = auth_core.record_mutating_auth_failure(
+                conn, email, proxy.client_ip(request)
+            )
+            auth_core.audit(
+                conn,
+                "auth.register",
+                actor=email,
+                status="denied",
+                detail=f"failures={failures}",
+            )
+            conn.commit()
+            if failures >= auth_core._MUTATING_AUTH_MAX_ATTEMPTS:
+                raise HTTPException(
+                    status.HTTP_429_TOO_MANY_REQUESTS,
+                    f"كثيرة جدًا — عاود بعد {auth_core._MUTATING_AUTH_LOCKOUT // 60} دقيقة",
+                    headers={"Retry-After": str(auth_core._MUTATING_AUTH_LOCKOUT)},
+                )
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                str(exc),
+            )
         session = auth_core.create_session(conn, user["id"])
         auth_core.audit(
             conn,
@@ -344,6 +388,82 @@ def login(payload: LoginRequest, request: Request, response: Response):
         auth_core.audit(conn, "auth.login", user_id=user["id"], actor=user["email"])
     _set_session(response, session, request)
     return _session_payload(user, session, request)
+
+
+@router.post("/auth/password")
+def change_password(payload: PasswordChangeRequest, request: Request):
+    """بدّل كلمة سر الحساب الحالي — بكلمة السر القديمة، بلا ملف اعتماد خارجي.
+
+    الجلسة الحالية تبقى، و الجلسات الأخرى تتقفل (توكن مسروق ما يبقى صالح).
+    كلمة السر الجديدة تمرّ على نفس قاعدة الطول متاع `hash_password`.
+
+    الحد الأقصى: نفس حدّ الدخول (5 محاولات/15 دقيقة)، و بالعرضة
+    و الإيميل معًا، باش ما ينجّمش حد يخمّن كلمة السر القديمة 대량으로.
+    """
+    user = current_user(request)
+    if user is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "authentication required")
+    with get_db() as conn:
+        # Rate limit the authenticated user by their own IP + own email: an
+        # attacker with a stolen session or on the same machine still can't
+        # hammer the current-password guess offline at line speed.
+        wait = auth_core.mutating_auth_retry_after(
+            conn, str(user["email"]), proxy.client_ip(request)
+        )
+        if wait > 0:
+            auth_core.audit(
+                conn,
+                "auth.password",
+                user_id=int(user["id"]),
+                actor=user["email"],
+                status="rate_limited",
+                detail=f"retry_after={wait}",
+            )
+            conn.commit()
+            raise HTTPException(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                f"كثيرة جدًا — عاود بعد {wait} ثانية",
+                headers={"Retry-After": str(wait)},
+            )
+        row = auth_core.get_user_by_email(conn, str(user["email"]))
+        if row is None or not auth_core.verify_password(
+            payload.current_password, str(row.get("password_hash") or "")
+        ):
+            failures = auth_core.record_mutating_auth_failure(
+                conn, str(user["email"]), proxy.client_ip(request)
+            )
+            auth_core.audit(
+                conn,
+                "auth.password",
+                user_id=int(user["id"]),
+                actor=user["email"],
+                status="denied",
+                detail="current password mismatch",
+            )
+            conn.commit()
+            if failures >= auth_core._MUTATING_AUTH_MAX_ATTEMPTS:
+                raise HTTPException(
+                    status.HTTP_429_TOO_MANY_REQUESTS,
+                    f"كثيرة جدًا — عاود بعد {auth_core._MUTATING_AUTH_LOCKOUT // 60} دقيقة",
+                    headers={"Retry-After": str(auth_core._MUTATING_AUTH_LOCKOUT)},
+                )
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST, "كلمة السر الحالية غالطة"
+            )
+        try:
+            auth_core.set_password(conn, int(user["id"]), payload.new_password)
+        except AuthError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
+        token = request.cookies.get(SESSION_COOKIE, "")
+        revoked = auth_core.revoke_other_sessions(conn, int(user["id"]), token)
+        auth_core.audit(
+            conn,
+            "auth.password",
+            user_id=int(user["id"]),
+            actor=user["email"],
+            detail=f"revoked_sessions={revoked}",
+        )
+    return {"ok": True, "revoked_sessions": revoked}
 
 
 @router.get("/auth/sessions")

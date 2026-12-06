@@ -312,6 +312,57 @@ def login_retry_after(conn: sqlite3.Connection, email: str) -> int:
 def clear_login_failures(conn: sqlite3.Connection, email: str) -> None:
     conn.execute("DELETE FROM login_attempts WHERE email = ?", (_email_key(email),))
 
+# ---------------------------------------------------------------------------
+# Auth-request throttling (register / password change) — mirrors login.
+# ---------------------------------------------------------------------------
+# Same window/lockout semantics as login, but for the unauthenticated mutating
+# auth endpoints: تسجيل و تغيير كلمة السر. They are reachable without a session,
+# so they are the ones that admit guessing (the current password) and looping
+# registrations. Rate is capped per visitor IP and per email, like login.
+_MUTATING_AUTH_MAX_ATTEMPTS = LOGIN_MAX_ATTEMPTS
+_MUTATING_AUTH_WINDOW = LOGIN_WINDOW
+_MUTATING_AUTH_LOCKOUT = LOGIN_LOCKOUT
+
+
+def record_mutating_auth_failure(conn: sqlite3.Connection, email: str, ip: str) -> int:
+    """Record a failed mutating-auth attempt (register / password) and return
+    the count inside the window (per IP + per email, as login does)."""
+    now = time.time()
+    key = _email_key(email) or "_no_email_"
+    conn.execute(
+        "INSERT INTO login_attempts (email, ip, action, created_at) VALUES (?, ?, ?, ?)",
+        (key, ip, "mutating_auth", now),
+    )
+    # Keep the table small: anything older than 4 windows is useless.
+    conn.execute(
+        "DELETE FROM login_attempts WHERE created_at < ?", (now - _MUTATING_AUTH_WINDOW * 4,)
+    )
+    return mutating_auth_failure_count(conn, email, ip)
+
+
+def mutating_auth_failure_count(conn: sqlite3.Connection, email: str, ip: str) -> int:
+    key = _email_key(email) or "_no_email_"
+    row = conn.execute(
+        "SELECT COUNT(*) AS n FROM login_attempts "
+        "WHERE action = ? AND email = ? AND ip = ? AND created_at >= ?",
+        ("mutating_auth", key, ip, time.time() - _MUTATING_AUTH_WINDOW),
+    ).fetchone()
+    return int(row["n"] or 0) if row else 0
+
+
+def mutating_auth_retry_after(conn: sqlite3.Connection, email: str, ip: str) -> int:
+    """Seconds the caller must wait, or 0 when not yet locked (per IP + email)."""
+    if mutating_auth_failure_count(conn, email, ip) < _MUTATING_AUTH_MAX_ATTEMPTS:
+        return 0
+    key = _email_key(email) or "_no_email_"
+    row = conn.execute(
+        "SELECT MAX(created_at) AS last FROM login_attempts "
+        "WHERE action = ? AND email = ? AND ip = ? AND created_at >= ?",
+        ("mutating_auth", key, ip, time.time() - _MUTATING_AUTH_WINDOW),
+    ).fetchone()
+    last = float(row["last"] or 0) if row else 0.0
+    return max(int(last + _MUTATING_AUTH_LOCKOUT - time.time()), 0)
+
 
 # ---------------------------------------------------------------------------
 # Session management (list / revoke)
@@ -362,6 +413,14 @@ def authenticate(conn: sqlite3.Connection, email: str, password: str) -> Optiona
         return None
     # حساب قديم بإيميل منصّة (member مثلاً): الدخول يرقّيه owner + admin.
     return ensure_platform_owner(conn, public_user(row))
+
+
+def set_password(conn: sqlite3.Connection, user_id: int, password: str) -> None:
+    """بدّل كلمة السر — التحقّق من القديمة مسؤولية الـ endpoint اللي ينادي."""
+    conn.execute(
+        "UPDATE users SET password_hash = ? WHERE id = ?",
+        (hash_password(password), user_id),
+    )
 
 
 # ---------------------------------------------------------------------------

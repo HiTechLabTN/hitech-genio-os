@@ -420,6 +420,67 @@ def test_logout_clears_session(server):
     assert client.get("/api/me").status_code == 401
 
 
+def _change_password(client, current, new, csrf=None):
+    return client.post(
+        "/api/auth/password",
+        json={"current_password": current, "new_password": new},
+        headers={"X-Genio-CSRF": csrf or getattr(client, "csrf", "")},
+    )
+
+
+def test_a_user_can_change_their_password(server):
+    """بكلمة السر القديمة: التبديل ينجح، القديمة ما تعاودش تدخل، الجديدة تدخل."""
+    client = api_client(server)
+    client.csrf = _bootstrap(client).json()["csrf"]
+
+    changed = _change_password(client, PASSWORD, "new-owner-pass")
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["ok"] is True
+
+    assert _login(api_client(server), "owner@hitech.tn", PASSWORD).status_code == 401
+    relogged = _login(api_client(server), "owner@hitech.tn", "new-owner-pass")
+    assert relogged.status_code == 200, relogged.text
+    assert relogged.json()["user"]["role"] == "owner"
+
+
+def test_password_change_needs_the_current_password(server):
+    client = api_client(server)
+    client.csrf = _bootstrap(client).json()["csrf"]
+
+    refused = _change_password(client, "not-the-password", "new-owner-pass")
+    assert refused.status_code == 400, refused.text
+    # الكلمة القديمة ما تبدّلتش
+    assert _login(api_client(server), "owner@hitech.tn", PASSWORD).status_code == 200
+
+
+def test_password_change_rejects_a_short_password(server):
+    client = api_client(server)
+    client.csrf = _bootstrap(client).json()["csrf"]
+
+    refused = _change_password(client, PASSWORD, "short")
+    assert refused.status_code == 400, refused.text
+    assert _login(api_client(server), "owner@hitech.tn", PASSWORD).status_code == 200
+
+
+def test_password_change_requires_a_session(server):
+    _bootstrap(api_client(server))
+    anonymous = api_client(server)
+    assert _change_password(anonymous, PASSWORD, "new-owner-pass").status_code == 401
+
+
+def test_password_change_revokes_the_other_sessions(server):
+    first = api_client(server)
+    first.csrf = _bootstrap(first).json()["csrf"]
+    second = api_client(server)
+    second.csrf = _login(second, "owner@hitech.tn", PASSWORD).json()["csrf"]
+    assert second.get("/api/me").status_code == 200
+
+    assert _change_password(first, PASSWORD, "new-owner-pass").status_code == 200
+    # الجلسة اللي بدّلت تبقى، الأخرى تتقفل
+    assert second.get("/api/me").status_code == 401
+    assert first.get("/api/me").status_code == 200
+
+
 def test_mutations_require_csrf(server):
     client = api_client(server)
     response = _bootstrap(client)
@@ -556,3 +617,140 @@ def test_profile_can_be_updated(server):
     assert response.status_code == 200
     assert response.json()["profile"]["persona_pack"] == "dev_lead"
     assert response.json()["profile"]["mode"] == "dev"
+
+
+
+# ---------------------------------------------------------------------------
+# Rate-limit on register / password (per IP and per email, like login)
+# ---------------------------------------------------------------------------
+_MUTATING_MAX = 5
+_MUTATING_WINDOW = 15 * 60
+_MUTATING_LOCKOUT = 15 * 60
+
+
+def _mutating_failures(server, email, ip):
+    from core import auth as auth_core
+    from core import db as db_core
+    with db_core.get_db() as conn:
+        return auth_core.mutating_auth_failure_count(conn, email, ip)
+
+
+def _mutating_retry_after(server, email, ip):
+    from core import auth as auth_core
+    from core import db as db_core
+    with db_core.get_db() as conn:
+        return auth_core.mutating_auth_retry_after(conn, email, ip)
+
+
+def test_register_is_rate_limited_per_ip_and_email(server):
+    """كثرة التسجيلات من نفس العرضة والإيميل = 429 بعد الحد، و Retry-After صحيح."""
+    _bootstrap(api_client(server))
+    client = api_client(server, peer="10.0.0.7")
+
+    # أول 5 محاولات بنجاح
+    emails = [f"r{i}@hitech.tn" for i in range(_MUTATING_MAX)]
+    for email in emails:
+        r = _register(client, email, password="pass-000001", name=email)
+        assert r.status_code == 200, (email, r.text)
+
+    # السادس يرفض ب 429
+    sixth = _register(client, "r-last@hitech.tn", password="pass-000001")
+    assert sixth.status_code == 429, sixth.text
+    assert "Retry-After" in sixth.headers
+    assert int(sixth.headers["Retry-After"]) == _MUTATING_LOCKOUT
+
+    # عدد المحاولات مسجّل على العرضة السادسة+الإيميل
+    assert _mutating_failures(server, "r-last@hitech.tn", "10.0.0.7") >= _MUTATING_MAX
+
+    # عرضة ثانية: لا ينتقل العدد، التسجيل يخدم
+    other = api_client(server, peer="10.0.0.9")
+    assert _register(other, "fresh@hitech.tn", password="pass-000001").status_code == 200
+
+    # التسجيل المرفوض ساهم في عدد المحاولات على إيميله
+    assert _mutating_retry_after(server, "r-last@hitech.tn", "10.0.0.7") > 0
+
+
+def test_register_rate_limit_is_per_email_within_the_same_ip(server):
+    """نفس العرضة لكن إيميلات مختلفة: كل إيميل his own counter."""
+    _bootstrap(api_client(server))
+    ip = "10.0.0.4"
+    client = api_client(server, peer=ip)
+
+    # إيميل واحد يسجّل 5 مرات بنجاح
+    for i in range(_MUTATING_MAX):
+        r = _register(client, f"per-e{i}@hitech.tn", password="pass-000001")
+        assert r.status_code == 200, r.text
+
+    # محاولة سادسة بنفس الإيميل = 429
+    r = _register(client, "per-e0@hitech.tn", password="pass-000001")
+    assert r.status_code == 429, r.text
+    assert int(r.headers["Retry-After"]) == _MUTATING_LOCKOUT
+
+    # إيميل ثاني على نفس العرضة: التسجيل يخدم
+    assert _register(client, "per-other@hitech.tn", password="pass-000001").status_code == 200
+
+    # العرضة نفسها لكن على إيميل مختلف: ما فيهش عدد
+    assert _mutating_failures(server, "per-e0@hitech.tn", ip) >= _MUTATING_MAX
+    assert _mutating_failures(server, "per-other@hitech.tn", ip) == 0
+
+
+def test_password_change_is_rate_limited_per_ip_and_email(server):
+    """كثرة أعطال كلمة السر الحالية = 429 بعد الحد، من نفس العرضة."""
+    first = api_client(server)
+    first.csrf = _bootstrap(first).json()["csrf"]
+    ip = "10.0.0.2"
+
+    for _ in range(_MUTATING_MAX):
+        r = first.post(
+            "/api/auth/password",
+            json={"current_password": "wrong-guess", "new_password": "new-000001"},
+            headers={"X-Genio-CSRF": first.csrf},
+        )
+        assert r.status_code == 400, (r.status_code, r.text)
+
+    locked = first.post(
+        "/api/auth/password",
+        json={"current_password": "wrong-guess", "new_password": "new-000002"},
+        headers={"X-Genio-CSRF": first.csrf},
+    )
+    assert locked.status_code == 429, locked.text
+    assert int(locked.headers["Retry-After"]) == _MUTATING_LOCKOUT
+    assert _mutating_failures(server, "owner@hitech.tn", ip) >= _MUTATING_MAX
+
+
+def test_password_rate_limit_does_not_block_a_legitimate_change(server):
+    """تغيير صحيح وكلمة سر حقيقية ما ينقلع حتى لو إيميل مالك ثاني عندو عدد أعطال."""
+    filler = api_client(server)
+    filler.csrf = _login(filler, "owner@hitech.tn").json()["csrf"]
+    for _ in range(_MUTATING_MAX):
+        filler.post(
+            "/api/auth/password",
+            json={"current_password": "wrong", "new_password": "x"},
+            headers={"X-Genio-CSRF": filler.csrf},
+        )
+    # الآن ``owner@hitech.tn`` من 127.0.0.1 Lecount أعطال، لكن التغيير الصحيح
+    # من نفس العرضة ما يشتغلش لأن الحد وصل على نفس IP+إيميل.
+
+    second = api_client(server, peer="10.0.0.3")
+    second.csrf = _bootstrap(second).json()["csrf"]
+    assert second.post(
+        "/api/auth/password",
+        json={"current_password": PASSWORD, "new_password": "legit-new-000001"},
+        headers={"X-Genio-CSRF": second.csrf},
+    ).status_code == 200
+    assert _login(api_client(server), "owner@hitech.tn", PASSWORD).status_code == 401
+    assert _login(api_client(server), "owner@hitech.tn", "legit-new-000001").status_code == 200
+
+
+def test_register_failure_counts_toward_the_lock(server):
+    """إيميل غير صحيح يفسّد المحاولة و يعدّ داخل الحساب العام."""
+    _bootstrap(api_client(server))
+    client = api_client(server, peer="10.0.0.5")
+
+    for _ in range(_MUTATING_MAX):
+        r = _register(client, "bademail", password="pass-000001")
+        assert r.status_code == 400, r.text
+
+    locked = _register(client, "still-bad@hitech.tn", password="pass-000001")
+    assert locked.status_code == 429, locked.text
+    assert _mutating_failures(server, "bademail", "10.0.0.5") >= _MUTATING_MAX
