@@ -23,6 +23,7 @@ TRUST_ROUTES = frozenset(
     {
         "/api/auth/bootstrap",
         "/api/auth/login",
+        "/api/auth/register",
         "/api/auth/status",
         "/api/i18n",
         "/api/i18n/{locale}",

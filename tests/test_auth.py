@@ -192,6 +192,88 @@ def _db_role(server, email):
         return row["role"] if row else None
 
 
+def _db_admin(server, email):
+    from core import db as db_core
+
+    with db_core.get_db() as conn:
+        row = conn.execute("SELECT is_admin FROM users WHERE email = ?", (email,)).fetchone()
+        return int(row["is_admin"]) if row else None
+
+
+def test_a_new_account_is_not_admin_in_the_database(server):
+    """الحساب العادي: member، و `is_admin` مسجّلة 0 (ماشي غير «ماشي owner»)."""
+    _bootstrap(api_client(server))
+    client = api_client(server)
+
+    body = _register(client, "plain-roles@hitech.tn").json()
+    assert body["user"]["role"] == "member"
+    assert body["user"]["is_admin"] is False
+    assert body["user"]["roles"] == ["member"]
+    assert body["is_admin"] is False
+    assert client.get("/api/auth/status").json()["is_admin"] is False
+    assert _db_admin(server, "plain-roles@hitech.tn") == 0
+
+
+def test_a_platform_address_is_stored_as_owner_and_admin(server):
+    """إيميل المنصّة: owner في `role` و admin في `is_admin`، و الاتنين في الحالة."""
+    _bootstrap(api_client(server))
+    client = api_client(server)
+
+    body = _register(client, OWNER_EMAILS[0]).json()
+    assert body["user"]["role"] == "owner"
+    assert body["user"]["is_admin"] is True
+    assert body["user"]["roles"] == ["owner", "admin"]
+    assert body["roles"] == ["owner", "admin"]
+    assert body["is_admin"] is True
+
+    status = client.get("/api/auth/status").json()
+    assert status["user"]["email"] == OWNER_EMAILS[0]
+    assert status["user"]["role"] == "owner"
+    assert status["roles"] == ["owner", "admin"]
+    assert status["is_admin"] is True
+    assert client.get("/api/admin/users").status_code == 200
+    assert _db_role(server, OWNER_EMAILS[0]) == "owner"
+    assert _db_admin(server, OWNER_EMAILS[0]) == 1
+
+
+# هيدرات النقل اللي يزيدها cloudflared: الطلب يوصل من 127.0.0.1 أما ماشي محلي
+CF_TRANSPORT = {
+    "CF-Connecting-IP": "41.226.10.7",
+    "CF-Ray": "8a1b2c3d4e5f-TUN",
+    "CF-Visitor": '{"scheme":"https"}',
+}
+
+
+def test_a_loopback_request_through_the_tunnel_is_not_local(server):
+    """peer loopback + هيدرات Cloudflare = طلب بعيد: ما ياخذش إيميل مالك."""
+    _bootstrap(api_client(server))
+    client = api_client(server)  # peer = 127.0.0.1
+
+    denied = _register(client, OWNER_EMAILS[1], headers=dict(CF_TRANSPORT))
+    assert denied.status_code == 403, denied.text
+    assert "owner address" in denied.json()["error"]
+    assert _db_role(server, OWNER_EMAILS[1]) is None
+
+    # عضو عادي: التسجيل يخدم من الـ tunnel كيما من المحلي
+    allowed = _register(
+        api_client(server), "tunnel-member@hitech.tn", headers=dict(CF_TRANSPORT)
+    )
+    assert allowed.status_code == 200, allowed.text
+    assert allowed.json()["user"]["role"] == "member"
+
+
+def test_a_forged_access_jwt_header_does_not_make_the_request_local(server):
+    """حتى كان الهيدر غير صالح، وجودو كافي باش الطلب ما يعدّيش محلي."""
+    _bootstrap(api_client(server))
+    denied = _register(
+        api_client(server),
+        OWNER_EMAILS[0],
+        headers={"Cf-Access-Jwt-Assertion": "forged.token.value"},
+    )
+    assert denied.status_code == 403, denied.text
+    assert _db_role(server, OWNER_EMAILS[0]) is None
+
+
 def test_a_legacy_member_with_a_platform_email_is_promoted_on_login(server):
     """حساب قديم بإيميل منصّة (member): مجرّد الدخول يرقّيه owner + admin."""
     _bootstrap(api_client(server))
@@ -264,6 +346,36 @@ def test_a_platform_address_cannot_be_demoted(server):
     )
     assert refused.status_code == 400, refused.text
     assert _db_role(server, OWNER_EMAILS[1]) == "owner"
+
+
+def test_is_admin_cannot_drift_from_the_role(server):
+    """`is_admin` مرآة للدور: القاعدة ترفض أي كتابة تخالف، و`set_role` وحدها تكتب الزوج."""
+    import sqlite3
+
+    from core import auth as auth_core
+    from core import db as db_core
+
+    _bootstrap(api_client(server))
+    with db_core.get_db() as conn:
+        owner_id = conn.execute("SELECT id FROM users WHERE role = 'owner'").fetchone()["id"]
+
+        # تخفيض admin بلا تبديل الدور: مرفوض
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("UPDATE users SET is_admin = 0 WHERE id = ?", (owner_id,))
+        # تبديل الدور بلا is_admin: مرفوض
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("UPDATE users SET role = 'member' WHERE id = ?", (owner_id,))
+
+        auth_core.set_role(conn, owner_id, "admin")
+        row = conn.execute("SELECT role, is_admin FROM users WHERE id = ?", (owner_id,)).fetchone()
+        assert (row["role"], row["is_admin"]) == ("admin", 1)
+
+        auth_core.set_role(conn, owner_id, "member")
+        row = conn.execute("SELECT role, is_admin FROM users WHERE id = ?", (owner_id,)).fetchone()
+        assert (row["role"], row["is_admin"]) == ("member", 0)
+
+        with pytest.raises(auth_core.AuthError):
+            auth_core.set_role(conn, owner_id, "boss")
 
 
 def test_short_password_is_rejected(server):

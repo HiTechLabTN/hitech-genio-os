@@ -94,9 +94,42 @@ def _workspace_slug(conn: sqlite3.Connection, email: str, display_name: str) -> 
     return slug
 
 
+def roles_for(role: str) -> List[str]:
+    """الرتب اللي يحملها الدور: owner يحمل admin زادة (`ROLE_RANK`)."""
+    role = (role or "").strip()
+    if role == "owner":
+        return ["owner", "admin"]
+    return [role] if role else []
+
+
+def admin_flag(role: str) -> int:
+    """قيمة `users.is_admin`: 1 لكل دور >= admin، 0 لغيرو."""
+    return 1 if ROLE_RANK.get((role or "").strip(), -1) >= ROLE_RANK["admin"] else 0
+
+
+def set_role(conn: sqlite3.Connection, user_id: int, role: str) -> str:
+    """الكاتب الوحيد للدور: `role` و`is_admin` في نفس الجملة.
+
+    أي كتابة أخرى تخالف (SQL مباشر، سكريبت، migration) يرفضها trigger في القاعدة.
+    """
+    role = (role or "").strip()
+    if role not in ROLE_RANK:
+        raise AuthError(f"دور غير معروف: {role}")
+    conn.execute(
+        "UPDATE users SET role = ?, is_admin = ? WHERE id = ?",
+        (role, admin_flag(role), int(user_id)),
+    )
+    return role
+
+
 def public_user(row: sqlite3.Row | Dict[str, Any]) -> Dict[str, Any]:
     data = dict(row)
     data.pop("password_hash", None)
+    role = str(data.get("role") or "")
+    # مشتقين من الدور دايًما: القراءة ما تنجّمش تتناقض مع `role`،
+    # و العمود `users.is_admin` محروس بـ trigger (migration 6).
+    data["is_admin"] = bool(admin_flag(role))
+    data["roles"] = roles_for(role)
     return data
 
 
@@ -136,13 +169,12 @@ def create_user(
     email = (email or "").strip().lower()
     if "@" not in email:
         raise AuthError("إيميل غير صحيح")
-    # بلا دور صريح: إيميلات المنصّة تولّي owner، الباقي member.
-    # إيميلات المنصّة ما تنجّمش تتخلق بأقل من owner حتى لو الطالب طلب دورًا
-    # آخر (admin API مثلاً): القاعدة تتطبّق في السيرفر، ماشي في الواجهة.
-    default_role = default_role_for_email(email)
-    role = (role or "").strip() or default_role
-    if default_role == "owner":
+    # إيميلات المنصّة تتخلق owner دايًما، حتى لو الطالب (admin API) طلب دورًا
+    # آخر؛ الباقي: الدور المطلوب ولا member. القاعدة في السيرفر، ماشي في الواجهة.
+    if default_role_for_email(email) == "owner":
         role = "owner"
+    else:
+        role = (role or "").strip() or "member"
     if role not in ROLE_RANK:
         raise AuthError(f"دور غير معروف: {role}")
     if conn.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
@@ -150,13 +182,14 @@ def create_user(
 
     slug = _workspace_slug(conn, email, display_name)
     cursor = conn.execute(
-        """INSERT INTO users (email, display_name, password_hash, role, workspace_slug, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)""",
+        """INSERT INTO users (email, display_name, password_hash, role, is_admin, workspace_slug, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
         (
             email,
             display_name.strip() or email.split("@")[0],
             hash_password(password),
             role,
+            admin_flag(role),
             slug,
             time.time(),
         ),
@@ -182,10 +215,9 @@ def ensure_platform_owner(
         return user
     if str(user.get("role") or "") == "owner":
         return user
-    conn.execute("UPDATE users SET role = 'owner' WHERE id = ?", (user["id"],))
-    promoted = dict(user)
-    promoted["role"] = "owner"
-    return promoted
+    set_role(conn, int(user["id"]), "owner")
+    # الحقول الزايدة (csrf، session_token…) تبقى؛ الدور يعاود يحسب `is_admin`/`roles`.
+    return public_user({**user, "role": "owner"})
 
 
 def default_profile(conn: sqlite3.Connection, user_id: int) -> Dict[str, Any]:

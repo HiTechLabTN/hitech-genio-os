@@ -189,7 +189,47 @@ CREATE TABLE IF NOT EXISTS login_attempts (
 CREATE INDEX IF NOT EXISTS login_attempts_email ON login_attempts (email, created_at);
 """
 
-MIGRATIONS: List[str] = [MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4]
+# (owner) هي أعلى رتبة في `ROLE_RANK`، يعني admin ضمنًا؛ أما الصلاحية لازم
+# تكون مسجّلة في الصف نفسه: `is_admin` تتعمّر مع الدور و تتبع معاه في كل كتابة،
+# و قراءة الصف (API/دياغ) تشوفها بلا ما تعاود تحسب الرتبة.
+MIGRATION_5 = """
+ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0;
+
+UPDATE users SET is_admin = 1 WHERE role IN ('owner', 'admin');
+"""
+
+# `is_admin` مرآة للدور (`owner`/`admin`) ماشي صلاحية مستقلة. نصفّحو الصفوف
+# القديمة و نمنعو أي كتابة تخالف (SQL مباشر، سكريبت، migration جديدة): بلا
+# هالحرس، عمود منسوخ يتفرّق على الدور بسكات.
+MIGRATION_6 = """
+UPDATE users SET is_admin = (role IN ('owner', 'admin'))
+ WHERE is_admin != (role IN ('owner', 'admin'));
+
+CREATE TRIGGER IF NOT EXISTS users_is_admin_insert
+BEFORE INSERT ON users
+FOR EACH ROW
+WHEN NEW.is_admin != (NEW.role IN ('owner', 'admin'))
+BEGIN
+    SELECT RAISE(ABORT, 'users.is_admin must mirror role');
+END;
+
+CREATE TRIGGER IF NOT EXISTS users_is_admin_update
+BEFORE UPDATE OF role, is_admin ON users
+FOR EACH ROW
+WHEN NEW.is_admin != (NEW.role IN ('owner', 'admin'))
+BEGIN
+    SELECT RAISE(ABORT, 'users.is_admin must mirror role');
+END;
+"""
+
+MIGRATIONS: List[str] = [
+    MIGRATION_1,
+    MIGRATION_2,
+    MIGRATION_3,
+    MIGRATION_4,
+    MIGRATION_5,
+    MIGRATION_6,
+]
 
 
 def data_dir() -> Path:

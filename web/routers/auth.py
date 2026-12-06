@@ -74,8 +74,24 @@ def _client_ip(request: Request) -> str:
     return proxy.client_ip(request)
 
 
+def _has_cloudflare_transport(request: Request) -> bool:
+    """الطلب عدّى على cloudflared؟ (يزيد هيدرات النقل حتى كي يكلّم 127.0.0.1)"""
+    return any(
+        (request.headers.get(name) or "").strip()
+        for name in security.CLOUDFLARE_HEADERS
+    )
+
+
 def _is_loopback_peer(request: Request) -> bool:
-    """الطلب جاي من نفس الجهاز؟ (127.0.0.1، ::1) — peer الـ TCP، ماشي الهيدرات."""
+    """الطلب جاي من نفس الجهاز **و بلا tunnel**؟
+
+    `cloudflared` يكلّم uvicorn من 127.0.0.1، فبلا الشرط الثاني كلّ طلب Access
+    بعيد يبان «محلي» و ينجّم يسجّل بإيميل مالك. هيدرات النقل ما تتزوّرش من
+    الإنترنت: الخدمة تسمع على loopback برك، فأي طلب فيها لازم يكون عدّى
+    على الـ tunnel، و الـ tunnel يزيدها دايًما.
+    """
+    if _has_cloudflare_transport(request):
+        return False
     try:
         return ipaddress.ip_address(proxy.peer_host(request)).is_loopback
     except ValueError:
@@ -194,6 +210,9 @@ def _session_payload(user: Dict[str, Any], session: Dict[str, Any], request: Req
         "ok": True,
         "user": user,
         "role_label": auth_core.ROLE_LABELS.get(user["role"], user["role"]),
+        # admin مسجّلة في الصف (`is_admin`) و `roles` تعرض owner+admin مع بعضهم
+        "roles": list(user.get("roles") or []),
+        "is_admin": bool(user.get("is_admin")),
         "csrf": session["csrf"],
     }
 
@@ -214,6 +233,8 @@ def auth_status(request: Request):
         "authenticated": user is not None,
         "user": user,
         "role_label": auth_core.ROLE_LABELS.get(user["role"], "") if user else "",
+        "roles": list((user or {}).get("roles") or []),
+        "is_admin": bool((user or {}).get("is_admin")),
         "profile": profile,
         "onboarding_done": int((profile or {}).get("onboarding_done") or 0),
     }
@@ -270,7 +291,7 @@ def register(payload: RegisterRequest, request: Request, response: Response):
             )
         try:
             user = auth_core.create_user(
-                conn, email, payload.password, payload.display_name, role=role
+                conn, email, payload.password, payload.display_name
             )
         except AuthError as exc:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
@@ -454,8 +475,6 @@ def admin_set_role(user_id: int, payload: RoleUpdateRequest, request: Request):
     user = current_user(request)
     if not auth_core.has_role(user, "owner"):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "owner only")
-    if payload.role not in auth_core.ROLE_RANK:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "دور غير معروف")
     with get_db() as conn:
         target = auth_core.get_user(conn, user_id)
         if target is None:
@@ -469,7 +488,10 @@ def admin_set_role(user_id: int, payload: RoleUpdateRequest, request: Request):
                 status.HTTP_400_BAD_REQUEST,
                 "platform owner addresses always stay owner + admin",
             )
-        conn.execute("UPDATE users SET role = ? WHERE id = ?", (payload.role, user_id))
+        try:
+            auth_core.set_role(conn, user_id, payload.role)
+        except AuthError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
         auth_core.audit(
             conn,
             "admin.user.role",
