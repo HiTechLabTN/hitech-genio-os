@@ -220,10 +220,12 @@ def test_systemd_unit_runs_from_the_production_directory():
     assert "WorkingDirectory=/data/genio-os" in unit
     assert "Environment=GENIO_DATA_DIR=/data/genio-os" in unit
     assert "--host 127.0.0.1" in unit
-    # بلا proxy headers في ExecStart: كان uvicorn يعوّض request.client بعنوان
-    # الزائر، فالـ peer loopback يبان عام و يتصدّ 403. core/proxy.py يعالجهم.
+    # `--no-proxy-headers` إلزامي: uvicorn افتراضيًا يبدّل request.client بعنوان
+    # X-Forwarded-For كان الـ peer loopback (cloudflared)، فالطلب يبان جاي من
+    # الإنترنت و /api يرد 403. core/proxy.py يعالج الهيدرات وحدو.
     exec_start = next(line for line in unit.splitlines() if line.startswith("ExecStart="))
-    assert "--proxy-headers" not in exec_start
+    assert "--no-proxy-headers" in exec_start.split()
+    assert "--proxy-headers" not in exec_start.split()
     assert "--forwarded-allow-ips" not in exec_start
 
 
@@ -238,7 +240,8 @@ def test_render_unit_swaps_the_service_account_only():
     assert "User=genio" not in rendered
     exec_start = next(line for line in rendered.splitlines() if line.startswith("ExecStart="))
     assert exec_start == (
-        "ExecStart=/data/genio-os/venv/bin/python -m uvicorn web.server:app --host 127.0.0.1 --port 8099"
+        "ExecStart=/data/genio-os/venv/bin/python -m uvicorn web.server:app "
+        "--host 127.0.0.1 --port 8099 --no-proxy-headers"
     )
 
 

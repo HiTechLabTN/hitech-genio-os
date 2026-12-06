@@ -153,9 +153,16 @@ security.trusted_networks في config.json ولا من GENIO_TRUSTED_NETWORKS.
   ما يعدّش كافي — لازم JWT موقّع من `https://<team>/cdn-cgi/access/certs`
   (RS256 عبر JWKS، cache ساعة)، `iss` يطابق الـ team، و `exp` صالح (تسامح 30ث).
   توكن مزيّف، منتهي، ولا `alg: none` ⇒ **403**.
-- `audience` (ولا `GENIO_CF_ACCESS_AUD`): قائمة AUD متاع تطبيق Access.
-  فارغة = ما نفحصوش الـ `aud` (التوقيع + `iss` يكفيو)؛ حطّها باش تقفل
-  على تطبيق واحد. تلقاها في Zero Trust → Access → Applications.
+- `audience` (ولا `GENIO_CF_ACCESS_AUD`): AUD متاع التطبيق — **لازم** كي
+  `team_domain` معمّر. تلقاها في Zero Trust → Access → Applications →
+  التطبيق → Application Audience (AUD) Tag. فارغة و `team_domain` معمّر =
+  إعداد ناقص: الطلبات من الشبكات الموثوقة تترد **403** (`config_invalid` في
+  `/api/diag` و في `/api/*`)، حتى كان التوقيع صالح — خاطر بلاه أي تطبيق Access
+  على نفس الـ team يعدّي. القيمة تتكتب في `genio.env` (600)، ماشي في
+  `config.json`، خاطرها خاصة بكل نشر.
+- القيمتين تتحقّقو وقت القراءة: `team_domain` لازم يكون host صحيح
+  (`<team>.cloudflareaccess.com`)، `audience` بلا فراغات و بلا placeholders
+  (`CHANGE_ME`، `<your-aud>`…)، و `jwks_url` لازم `https://`.
 - `jwks_url` فارغة = `https://<team>/cdn-cgi/access/certs`.
 - كان `team_domain` فارغ، الوضع القديم يبقى (وجود أي هيدر CF دليل) — للتوافق
   مع نشرات قديمة، ماشي للإنترنت المفتوح.
@@ -173,6 +180,7 @@ security.trusted_networks في config.json ولا من GENIO_TRUSTED_NETWORKS.
 | `missing` | الطلب ما فيهش `Cf-Access-Jwt-Assertion` | الطلب ما عدّاش من Access (تطبيق غالط ولا مسار بلا سياسة) |
 | `bad_signature` / `expired` / `bad_audience` / `bad_issuer` | توكن مزيّف ولا منتهي ولا متاع تطبيق/team آخر | راجع إعداد Access؛ هاذي هجمات محتملة |
 | `malformed` / `bad_alg` / `unknown_kid` / `bad_jwk` | توكن ما تحلّاش، ولا alg ماشي RS256، ولا `kid` ما هوش منشور في JWKS | راجع الطلب و الـ JWKS؛ عادةً توكن مزيّف |
+| `config_invalid` | إعداد التحقّق ناقص/غالط: `audience` فارغة و `team_domain` معمّر، ولا placeholder، ولا `jwks_url` ماشي https | صلّح الإعداد كيما فوق (`config_errors` في `/api/diag` فيه السبب بالضبط) + restart |
 | `header_only` | `team_domain` فارغ (الوضع القديم) | فعّل التحقّق بالبلوك فوق |
 
 الرفض يتسجّل زادة في الـ journal:
@@ -213,10 +221,12 @@ CF-Connecting-IP / CF-Ray / CF-Visitor / True-Client-IP. أما X-Forwarded-For
 الـ endpoint يتجاوب حتى للـ peer المبلوكّي (ما يعرضش قائمة الشبكات إلا ل peer
 موثوق)، فـ `curl -s https://go.hitech.tn/api/diag` يوضّح السبب من production.
 
-**مهم:** `ExecStart` متاع uvicorn **ما فيهش** `--proxy-headers`. كان زدتو،
-uvicorn يعوّض `request.client` بعنوان المتصفّح (من `X-Forwarded-For`) قبل ما
-يوصل للفحص، فالطلب يبان جاي من الإنترنت و يترد 403. `core/proxy.py` يتصرّف
-في الهيدرات بوحدو، و كان الـ peer موثوق برك.
+**مهم:** `ExecStart` متاع uvicorn فيه `--no-proxy-headers`. الافتراضي متاع
+uvicorn (`proxy_headers=True`، `forwarded_allow_ips=127.0.0.1`) يخلّي طلب
+cloudflared — اللي peer متاعو loopback — يتعوّض `request.client` فيه بعنوان
+المتصفّح من `X-Forwarded-For`، فالطلب يبان جاي من الإنترنت و `/api` يرد 403
+حتى كان الـ JWT صالح. `core/proxy.py` يتصرّف في الهيدرات بوحدو، و كان الـ peer
+موثوق برك، فـ uvicorn ما يلزمش يعوّض قبل الفحص.
 
 ```bash
 # كان الـ tunnel على شبكة غريبة (Tailscale/WireGuard 100.64/10 مثلاً):

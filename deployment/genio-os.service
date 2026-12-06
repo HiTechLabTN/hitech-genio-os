@@ -19,10 +19,12 @@ Environment=GENIO_DATA_DIR=/data/genio-os
 # ولا استعمل CIDR واحد صريح:
 # Environment=GENIO_TRUSTED_PROXIES=172.20.0.2/32
 EnvironmentFile=-/etc/genio-os/genio.env
-# بلا --proxy-headers: uvicorn كان يبدّل request.client بعنوان X-Forwarded-For
-# (المتصفّح) قبل ما يوصل للفحص، فالطلب يبان جاي من الإنترنت و يترد 403.
-# core/proxy.py يتصرّف في الهيدرات بوحدو، و كان الـ peer موثوق برك.
-ExecStart=/data/genio-os/venv/bin/python -m uvicorn web.server:app --host 127.0.0.1 --port 8099
+# `--no-proxy-headers` صريح: uvicorn افتراضيًا `proxy_headers=True` و
+# `forwarded_allow_ips=127.0.0.1`، يعني طلب cloudflared (peer loopback) يتعوّض
+# `request.client` بعنوان المتصفّح من X-Forwarded-For، فـ `trust_reason` يولي
+# "blocked" و /api يرد 403. core/proxy.py يتصرّف في الهيدرات بوحدو، و كان الـ
+# peer موثوق برك — uvicorn ما يلزمش يعوّض قبل الفحص.
+ExecStart=/data/genio-os/venv/bin/python -m uvicorn web.server:app --host 127.0.0.1 --port 8099 --no-proxy-headers
 Restart=on-failure
 RestartSec=5
 
