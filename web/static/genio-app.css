@@ -48,6 +48,18 @@
   outline: none; border-color: var(--cyan, #00f2fe);
   box-shadow: 0 0 0 3px rgba(0, 242, 254, .15);
 }
+
+/* Chrome / Edge remplissent le champ mot de passe en blanc : on garde le
+   thème sombre (le -webkit-box-shadow inset recouvre le fond d'autofill). */
+.gio-input:-webkit-autofill,
+.gio-input:-webkit-autofill:hover,
+.gio-input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--text, #f8fafc);
+  -webkit-box-shadow: 0 0 0 1000px rgba(2, 6, 23, .9) inset;
+  box-shadow: 0 0 0 1000px rgba(2, 6, 23, .9) inset;
+  caret-color: var(--text, #f8fafc);
+  transition: background-color 600000s 0s, color 600000s 0s;
+}
 .gio-textarea { min-height: 90px; resize: vertical; }
 
 .gio-btn {

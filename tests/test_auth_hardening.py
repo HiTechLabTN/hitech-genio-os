@@ -19,7 +19,7 @@ def _bootstrap(client):
     return response.json()["csrf"]
 
 
-def test_login_locks_after_five_failures(loopback):
+def test_login_locks_after_five_failures(loopback, legacy_header_trust):
     _bootstrap(loopback)
     for _ in range(4):
         response = loopback.post(
@@ -41,7 +41,7 @@ def test_login_locks_after_five_failures(loopback):
     assert still_locked.status_code == 429
 
 
-def test_successful_login_clears_the_failure_counter(loopback):
+def test_successful_login_clears_the_failure_counter(loopback, legacy_header_trust):
     _bootstrap(loopback)
     for _ in range(3):
         loopback.post(
@@ -56,7 +56,7 @@ def test_successful_login_clears_the_failure_counter(loopback):
     assert after.status_code == 401  # عاد العدّاد من الصفر، ماشي 429
 
 
-def test_lockout_is_per_email(loopback):
+def test_lockout_is_per_email(loopback, legacy_header_trust):
     _bootstrap(loopback)
     for _ in range(5):
         loopback.post(
@@ -68,7 +68,7 @@ def test_lockout_is_per_email(loopback):
     assert other.status_code == 401  # إيميل آخر ما تقفلش
 
 
-def test_sessions_can_be_listed_and_revoked(server):
+def test_sessions_can_be_listed_and_revoked(server, legacy_header_trust):
     first = TestClient(server.app, client=("127.0.0.1", 50000))
     csrf = _bootstrap(first)
 
@@ -91,7 +91,7 @@ def test_sessions_can_be_listed_and_revoked(server):
     assert first.get("/api/auth/status").json()["authenticated"] is True
 
 
-def test_revoking_a_single_session_by_id(server):
+def test_revoking_a_single_session_by_id(server, legacy_header_trust):
     first = TestClient(server.app, client=("127.0.0.1", 50000))
     csrf = _bootstrap(first)
     second = TestClient(server.app, client=("127.0.0.1", 50000))
@@ -107,7 +107,7 @@ def test_revoking_a_single_session_by_id(server):
     assert response.json()["removed"] == 1
 
 
-def test_unknown_session_id_is_a_404(loopback):
+def test_unknown_session_id_is_a_404(loopback, legacy_header_trust):
     csrf = _bootstrap(loopback)
     response = loopback.post(
         "/api/auth/sessions/revoke", json={"id": "nope"}, headers={"X-Genio-CSRF": csrf}
@@ -115,7 +115,7 @@ def test_unknown_session_id_is_a_404(loopback):
     assert response.status_code == 404
 
 
-def test_revoke_requires_csrf(loopback):
+def test_revoke_requires_csrf(loopback, legacy_header_trust):
     _bootstrap(loopback)
     response = loopback.post("/api/auth/sessions/revoke", json={"all_others": True})
     assert response.status_code == 403

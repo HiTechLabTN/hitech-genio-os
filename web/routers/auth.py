@@ -381,7 +381,8 @@ def login(payload: LoginRequest, request: Request, response: Response):
                 )
             raise HTTPException(
                 status.HTTP_401_UNAUTHORIZED,
-                f"إيميل ولا كلمة سر غالطة (باقي {auth_core.LOGIN_MAX_ATTEMPTS - failures} محاولات)",
+                # بلا أقواس: في RTL تتبدّل أماكنها و تطلع ") (" مقلوبة
+                f"إيميل ولا كلمة سر غالطة — باقي {auth_core.LOGIN_MAX_ATTEMPTS - failures} محاولات",
             )
         auth_core.clear_login_failures(conn, payload.email)
         session = auth_core.create_session(conn, user["id"])
