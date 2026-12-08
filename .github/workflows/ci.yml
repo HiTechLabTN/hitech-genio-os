@@ -26,3 +26,5 @@ jobs:
         run: python -c "from core import i18n; r = i18n.key_report(); assert r['ok'], r['missing']; print(r['keys'], 'keys OK')"
       - name: Run tests
         run: pytest -q
+      - name: Mutation check (each known bug must fail its tests)
+        run: python scripts/mutation_check.py

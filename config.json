@@ -1,6 +1,6 @@
 {
   "version": "9.0.0",
-  "enterprise_name": "Genio OS — Local-first AI Studio",
+  "enterprise_name": "Genio OS \u2014 Local-first AI Studio",
   "node_name": "tn",
   "ollama_host": "http://pop-os:11434",
   "primary_model": "ornith-1.5:9b",
@@ -25,7 +25,7 @@
       "172.16.0.0/12"
     ],
     "cloudflare_access": {
-      "team_domain": "hitech.cloudflareaccess.com",
+      "team_domain": "hitechtn.cloudflareaccess.com",
       "audience": [],
       "jwks_url": ""
     }

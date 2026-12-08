@@ -20,6 +20,7 @@ from core import security
 
 ROOT = Path(__file__).resolve().parent.parent
 TEAM = "degraded.cloudflareaccess.com"
+AUD = "degraded-aud-tag"
 PROTECTED = "/api/i18n/fr"
 
 
@@ -27,7 +28,7 @@ def _configure(server, monkeypatch, team: str = TEAM) -> None:
     config = dict(server.engine.config)
     config["security"] = {
         **config["security"],
-        "cloudflare_access": {"team_domain": team, "audience": [], "jwks_url": ""},
+        "cloudflare_access": {"team_domain": team, "audience": [AUD], "jwks_url": ""},
     }
     monkeypatch.setattr(server.engine, "config", config, raising=False)
 
@@ -140,6 +141,7 @@ def test_the_app_imports_and_boots_without_pyjwt_installed(tmp_path):
         "PYTHONPATH": str(ROOT),
         "GENIO_DATA_DIR": str(tmp_path / "data"),
         "GENIO_CF_ACCESS_TEAM_DOMAIN": TEAM,
+        "GENIO_CF_ACCESS_AUD": AUD,
     }
     proc = subprocess.run(
         [sys.executable, "-c", DEGRADED_BOOT],

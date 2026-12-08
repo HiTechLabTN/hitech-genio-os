@@ -11,6 +11,7 @@ from __future__ import annotations
 import pytest
 
 from conftest import api_client
+from core import security
 
 PROTECTED = "/api/i18n/fr"
 TOKEN = "s3cret-gateway-token"
@@ -106,6 +107,45 @@ def test_internet_peer_without_a_token_is_403(server):
     assert status == 403
     assert body["gate"] == "blocked" and body["allowed"] is False
     assert body["trusted"] is False
+
+
+def test_diag_reports_the_header_only_networks(server):
+    """التحذير اللي في السجل يتشاف في الـ diag — نفس الـ helper، بلا تباعد."""
+    body = api_client(server, "127.0.0.1").get("/api/diag").json()
+    summary = security.warn_trust_mode(server.engine)
+
+    assert summary["header_only_networks"] == ["10.0.0.0/8", "172.16.0.0/12"]
+    # مصدر واحد: اللي يتكتب في السجل هو نفسه اللي يتعرض في التشخيص
+    assert body["header_only_networks"] == summary["header_only_networks"]
+    assert body["audience_unchecked"] is summary["audience_unchecked"] is False
+
+
+@pytest.mark.parametrize("audience, unchecked", [([], True), (["aud-tag"], False)])
+def test_diag_reports_an_unchecked_audience(server, monkeypatch, audience, unchecked):
+    """`team_domain` معمّر و `audience` فارغة: هالثغرة مكتوبة في الـ diag."""
+    monkeypatch.setattr(
+        server.engine,
+        "config",
+        {
+            "security": {
+                "trusted_networks": ["127.0.0.1/8", "::1", "10.0.0.0/8", "172.16.0.0/12"],
+                "cloudflare_access": {
+                    "team_domain": "tn.cloudflareaccess.com",
+                    "audience": list(audience),
+                    "jwks_url": "",
+                },
+            }
+        },
+        raising=False,
+    )
+    body = api_client(server, "127.0.0.1").get("/api/diag").json()
+
+    assert body["cf_access_configured"] is True
+    assert body["audience_unchecked"] is unchecked
+    # الفريق معمّر ⇒ ما فمّاش شبكة تتوكّل على هيدرات بلا توقيع. القائمة
+    # تتقرا من الملخّص: الـ diag ما يعرضش CIDR لـ peer مبلوكّي (loopback بلا
+    # JWT كي team_domain معمّر = blocked)، و هذا محروس في test_trusted_proxies.
+    assert security.trust_mode_summary(server.engine)["header_only_networks"] == []
 
 
 def test_default_config_covers_both_tunnel_ranges(server):

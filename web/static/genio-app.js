@@ -553,6 +553,182 @@
     }
   }
 
+  // ----------------------------------------------------------- admin accounts
+  const ROLES = ["viewer", "member", "admin", "owner"];
+  const ROLE_KEYS = {
+    viewer: "v8.role.viewer",
+    member: "v8.role.member",
+    admin: "v8.role.admin",
+    owner: "v8.role.owner",
+  };
+
+  function isAdmin() {
+    const user = state.user || {};
+    return !!user.is_admin || (user.roles || []).indexOf("admin") >= 0;
+  }
+
+  function isOwner() {
+    return (state.user || {}).role === "owner";
+  }
+
+  function badge(text, kind) {
+    const el = document.createElement("span");
+    el.className = "badge-" + kind;
+    el.textContent = text;
+    return el;
+  }
+
+  function fmtDate(seconds) {
+    const value = Number(seconds) * 1000;
+    return value ? new Date(value).toLocaleString(i18n.lang) : "—";
+  }
+
+  async function loadAdminUsers() {
+    const host = $("gioAdminUsers");
+    if (!host) return;
+    host.innerHTML = "";
+    const res = await api("/api/admin/users");
+    if (!res.ok) {
+      toast(res.data.error || t("v8.admin.role_error"));
+      return;
+    }
+    const users = res.data.users || [];
+    if (!users.length) {
+      const empty = document.createElement("p");
+      empty.className = "gio-muted gio-small";
+      empty.textContent = t("v8.admin.users.empty");
+      host.appendChild(empty);
+      return;
+    }
+    users.forEach((user) => {
+      const row = document.createElement("div");
+      row.className = "gio-admin-row";
+
+      const email = document.createElement("span");
+      email.className = "email";
+      email.textContent = user.email;
+
+      const name = document.createElement("span");
+      name.className = "name";
+      name.textContent = user.display_name || "—";
+
+      const select = document.createElement("select");
+      select.setAttribute("aria-label", t("v8.admin.users.role"));
+      ROLES.forEach((role) => {
+        const option = document.createElement("option");
+        option.value = role;
+        option.textContent = t(ROLE_KEYS[role], role);
+        if (role === user.role) option.selected = true;
+        select.appendChild(option);
+      });
+      select.disabled = !isOwner();
+      if (!isOwner()) select.title = t("v8.admin.owner_only");
+      select.onchange = () => changeRole(user, select.value, select);
+
+      const status = document.createElement("span");
+      status.className = "state";
+      if (user.is_admin) status.appendChild(badge(t("v8.admin.users.admin_badge"), "admin"));
+      if (state.user && state.user.id === user.id) {
+        status.appendChild(badge(t("v8.admin.users.self"), "self"));
+      }
+
+      row.append(email, name, select, status);
+      host.appendChild(row);
+    });
+  }
+
+  async function changeRole(user, role, select) {
+    const res = await api("/api/admin/users/" + user.id + "/role", {
+      method: "POST",
+      body: { role: role },
+    });
+    if (!res.ok) {
+      toast(res.data.error || t("v8.admin.role_error"));
+      select.value = user.role;
+      return;
+    }
+    const updated = res.data.user || {};
+    user.role = updated.role || role;
+    user.is_admin = !!updated.is_admin;
+    toast(tf("v8.admin.role_saved", { email: user.email, role: t(ROLE_KEYS[user.role], user.role) }));
+    await loadAdminUsers();
+  }
+
+  async function loadAdminSessions() {
+    const host = $("gioAdminSessions");
+    if (!host) return;
+    host.innerHTML = "";
+    const res = await api("/api/auth/sessions");
+    if (!res.ok) return;
+    const sessions = res.data.sessions || [];
+    const empty = $("gioAdminSessionsEmpty");
+    if (empty) empty.hidden = sessions.length > 0;
+    sessions.forEach((session) => {
+      const row = document.createElement("div");
+      row.className = "gio-admin-row gio-session-row";
+
+      const info = document.createElement("span");
+      info.className = "session-info";
+      info.textContent =
+        "#" + session.id +
+        " · " + t("v8.admin.sessions.created") + " " + fmtDate(session.created_at) +
+        " · " + t("v8.admin.sessions.expires") + " " + fmtDate(session.expires_at);
+      row.appendChild(info);
+
+      if (session.current) {
+        row.appendChild(badge(t("v8.admin.sessions.current"), "self"));
+      } else {
+        const revoke = document.createElement("button");
+        revoke.type = "button";
+        revoke.className = "btn secondary";
+        revoke.textContent = t("v8.admin.sessions.revoke");
+        revoke.onclick = () => revokeSession(session.id, revoke);
+        row.appendChild(revoke);
+      }
+      host.appendChild(row);
+    });
+  }
+
+  async function revokeSession(id, button) {
+    if (button) button.disabled = true;
+    const res = await api("/api/auth/sessions/revoke", { method: "POST", body: { id: id } });
+    if (!res.ok) {
+      toast(res.data.error || t("v8.admin.role_error"));
+      if (button) button.disabled = false;
+      return;
+    }
+    toast(t("v8.admin.sessions.revoked"));
+    await loadAdminSessions();
+  }
+
+  async function revokeOtherSessions() {
+    const res = await api("/api/auth/sessions/revoke", { method: "POST", body: { all_others: true } });
+    if (!res.ok) {
+      toast(res.data.error || t("v8.admin.role_error"));
+      return;
+    }
+    toast(t("v8.admin.sessions.revoked") + " (" + (res.data.removed || 0) + ")");
+    await loadAdminSessions();
+  }
+
+  async function adminRefresh() {
+    const panel = $("gioAdminPanel");
+    if (!panel) return;
+    if (!state.user) {
+      panel.hidden = true;
+      return;
+    }
+    if (!isAdmin()) {
+      panel.hidden = true;
+      return;
+    }
+    panel.hidden = false;
+    await Promise.all([loadAdminUsers(), loadAdminSessions()]);
+  }
+
+  window.gioAdminRefresh = adminRefresh;
+  window.gioRevokeOtherSessions = revokeOtherSessions;
+
   // ----------------------------------------------------------------------- boot
   async function boot() {
     // نوقّفو تحديث v8 القديم حتى نتأكدو من الجلسة
@@ -596,6 +772,7 @@
     show("gioAuth", false);
     show("gioOnboarding", false);
     renderUserChip();
+    adminRefresh();
     if (typeof window.refreshAll === "function") {
       try { window.refreshAll(); } catch (e) {}
     }

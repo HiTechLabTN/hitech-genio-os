@@ -39,10 +39,27 @@ app = FastAPI(title="Genio OS v5.0 Singularity — Self-Evolving AI Studio")
 engine = GenioEngine()
 # متاح لـ core/proxy.py باش يعرف واش الـ peer موثوق (trusted_networks + CF headers)
 app.state.engine = engine
-# غلطة CIDR في config.json تولّي 403 صامت: نكتبوها في السجل وقت الإقلاع
-security.warn_invalid_networks(engine)
-# الثقة اللي مازالت على هيدرات بلا توقيع (ولا توقيع بلا فحص audience) لازم تبان في السجل
-security.warn_trust_mode(engine)
+def _log_trust_posture(target):
+    """إقلاع: CIDR مكسور + وضع الثقة في السجل — مرّة وحدة لكل إعداد.
+
+    دالة مسمّاة (ماشي سطرين في الـ import) باش تستدعيها الاختبارات بـ caplog
+    و تثبّت نفس المسار اللي يمشي وقت الإقلاع الحقيقي. ترجّع ملخّص وضع الثقة
+    (`header_only_networks` / `audience_unchecked` / `config_errors`).
+    """
+    # غلطة CIDR في config.json تولّي 403 صامت: نكتبوها في السجل وقت الإقلاع
+    security.warn_invalid_networks(target)
+    # header_only ولا إعداد تحقّق ناقص: لازم يبان في السجل، ماشي يعدّي بالسكات
+    return security.warn_trust_mode(target)
+
+
+_log_trust_posture(engine)
+
+# Rattrapage au démarrage : les comptes déjà en base dont l'adresse figure dans
+# GENIO_OWNER_EMAILS passent owner + admin, même s'ils ne se sont pas encore
+# reconnectés. La liste vient de l'environnement (voir
+# deployment/genio.env.template), pas d'une liste figée en SQL.
+with get_db() as _conn:
+    auth_core.backfill_platform_owners(_conn)
 
 # أصول الواجهة (CSS/JS) — بلا أسرار، ماشي تحت /api
 app.mount(
@@ -140,6 +157,10 @@ def diag(request: Request):
     اللي تتشدّ من الهيدرات، `is_https`، `cf_jwt` (valid / expired /
     bad_signature / missing / header_only …)، و `gate` (trust / token / blocked)
     = الحكم الفعلي متاع البوّابة: trust و token يعدّيو، blocked يتمنّع.
+    و `trust_mode` (jwt / config_invalid / header_only / inert) و
+    `audience_unchecked` / `header_only_networks` / `config_errors` /
+    `trust_warnings` = وضع الثقة (نفس حساب `security.warn_trust_mode`) باش
+    المنقوص يبان بلا ما تقرا الـ journal.
     مستثنى من بوّابة `/api` عن قصد: طلب مبلوكّي لازم يشوف السبب. قائمة الشبكات
     ما تتعرضش إلا ل peer موثوق. الدالة sync: FastAPI يشغّلها في خيط عمل، فالتحقّق
     من الـ JWT ما يعلّقش الـ event loop.
@@ -149,6 +170,7 @@ def diag(request: Request):
     gate = security.access_gate(request, engine)
     cf_access = security.cloudflare_access(engine)
     cf_verdict = security.cloudflare_verdict(request, engine)
+    trust_mode = security.trust_mode_summary(engine)
     body = {
         "ok": True,
         "trusted": trusted,
@@ -162,6 +184,13 @@ def diag(request: Request):
         # valid / header_only / missing / expired / bad_signature / bad_audience / ...
         "cf_jwt": cf_verdict,
         "cf_access_configured": bool(cf_access["team_domain"]),
+        # الوضع المنظّم: jwt / config_invalid / header_only / inert
+        "trust_mode": trust_mode["mode"],
+        # توقيع يتفحّص أما aud فارغة: أي تطبيق على نفس الـ team يعدّي
+        "audience_unchecked": trust_mode["audience_unchecked"],
+        # أسباب رفض إعداد التحقّق (team_domain/audience/jwks_url): في الـ diag
+        # باش peer مبلوكّي يعرف علاش و كيفاش يصلّح — نفس النصّ متاع السجل و 403
+        "config_errors": trust_mode["config_errors"],
         "cloudflare_evidence": cf_verdict == ("valid" if cf_access["team_domain"] else "header_only"),
         "cf_connecting_ip": request.headers.get("cf-connecting-ip") or None,
         "x_forwarded_for": request.headers.get("x-forwarded-for") or None,
@@ -171,6 +200,10 @@ def diag(request: Request):
         body["trusted_networks"] = security.trusted_networks(engine)
         # مدخلات غالطة في الكونفيغ ({} = نظيف)، باش CIDR مكسور ما يبقاش 403 بلا سبب
         body["invalid_networks"] = security.invalid_networks(engine)
+        # قائمة CIDR: نفس الحساسية متاع trusted_networks ⇒ غير لـ peer موثوق
+        body["header_only_networks"] = trust_mode["header_only_networks"]
+        # نفس التحذيرات اللي في السجل وقت الإقلاع ({code, level, message, networks})
+        body["trust_warnings"] = trust_mode["warnings"]
         body["cf_access"] = {
             "team_domain": cf_access["team_domain"] or None,
             "audience": cf_access["audience"],

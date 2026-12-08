@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import pytest
+import time
 
 from conftest import api_client
 
@@ -98,6 +99,99 @@ def test_the_platform_owner_emails_register_as_owner(server, legacy_header_trust
     assert body["role_label"] == "المالك"
     # owner ≥ admin: قائمة المستعملين مفتوحة
     assert client.get("/api/admin/users").status_code == 200
+
+
+def test_a_platform_address_matches_ignoring_case_and_spaces(server, legacy_header_trust):
+    """المقارنة بلا حساسية للكاس و بلا فراغات: `"  AZMI@HITECH.TN  "` = owner.
+
+    الإيميل يتخزّن lowercase، و القرار ياخذ `strip().lower()` — وإلا حقّ المالك
+    يضيع بمجرّد حرف كبير ولا فراغ في الفورم، و إيميل عادي يتخزّن مزيّن بالفراغات.
+    """
+    _bootstrap(api_client(server))
+    client = api_client(server)
+
+    body = _register(client, "  AZMI@HITECH.TN  ", name="Azmi").json()
+    assert body["user"]["email"] == OWNER_EMAILS[0]
+    assert body["user"]["role"] == "owner"
+    assert body["user"]["is_admin"] is True
+    assert body["user"]["roles"] == ["owner", "admin"]
+    assert client.get("/api/admin/users").status_code == 200
+
+    plain = _register(api_client(server), "  Plain@Example.TN  ").json()
+    assert plain["user"]["email"] == "plain@example.tn"
+    assert plain["user"]["role"] == "member"
+    assert plain["user"]["is_admin"] is False
+
+
+def test_the_startup_backfill_matches_a_legacy_email_in_any_case(server, legacy_header_trust):
+    """حساب قديم مخزّن بـ `Azmi@Hitech.TN` يترقّى زادة: المطابقة `lower(email)`."""
+    from core import auth as auth_core
+    from core.db import get_db
+
+    _bootstrap(api_client(server))
+    _insert_legacy_member(server, "Azmi@Hitech.TN")
+
+    with get_db() as conn:
+        promoted = auth_core.backfill_platform_owners(conn)
+        row = conn.execute(
+            "SELECT role, is_admin FROM users WHERE email = ?", ("Azmi@Hitech.TN",)
+        ).fetchone()
+    assert promoted == 1
+    assert row["role"] == "owner"
+    assert row["is_admin"] == 1
+
+
+def test_an_existing_owner_address_is_promoted_at_startup(server, legacy_header_trust):
+    """حساب قديم بنفس إيميل المنصّة (member) يترقّى owner + admin بـ backfill الإقلاع."""
+    from core import auth as auth_core
+    from core.db import get_db
+
+    _bootstrap(api_client(server))
+    with get_db() as conn:
+        conn.execute(
+            "INSERT INTO users (email, display_name, password_hash, role, is_admin, workspace_slug, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                "azmi@hitech.tn",
+                "Azmi",
+                auth_core.hash_password(PASSWORD),
+                "member",
+                0,
+                "azmi",
+                time.time(),
+            ),
+        )
+        assert conn.execute(
+            "SELECT role FROM users WHERE email = ?", ("azmi@hitech.tn",)
+        ).fetchone()["role"] == "member"
+
+    # نفس ما يصير وقت الإقلاع
+    with get_db() as conn:
+        promoted = auth_core.backfill_platform_owners(conn)
+    assert promoted == 1
+
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT role, is_admin FROM users WHERE email = ?", ("azmi@hitech.tn",)
+        ).fetchone()
+    assert row["role"] == "owner"
+    assert row["is_admin"] == 1
+
+
+def test_owner_emails_come_from_the_environment(server, legacy_header_trust, monkeypatch):
+    """القائمة تجي من GENIO_OWNER_EMAILS: اللي فيها owner، و الباقي member."""
+    monkeypatch.setenv("GENIO_OWNER_EMAILS", "chef@example.tn")
+    _bootstrap(api_client(server))
+
+    promoted = _register(api_client(server), "chef@example.tn")
+    assert promoted.status_code == 200, promoted.text
+    assert promoted.json()["user"]["role"] == "owner"
+    assert promoted.json()["roles"] == ["owner", "admin"]
+
+    ordinary = _register(api_client(server), OWNER_EMAILS[0])
+    assert ordinary.status_code == 200, ordinary.text
+    assert ordinary.json()["user"]["role"] == "member"
+    assert ordinary.json()["is_admin"] is False
 
 
 # peer متاع tunnel: الوضع header_only (بلا JWT) ⇒ الهيدر كافي للبوّابة
@@ -414,6 +508,11 @@ def test_login_and_me(server, legacy_header_trust):
 
     response = _login(client, "owner@hitech.tn")
     assert response.status_code == 200
+    login_user = response.json()["user"]
+    # الـ hash ما يتسرّبش في جواب الدخول، و الرتب تتحسب (owner ⇒ admin زادة)
+    assert "password_hash" not in login_user
+    assert login_user["roles"] == ["owner", "admin"]
+    assert response.json()["roles"] == ["owner", "admin"]
     client.csrf = response.json()["csrf"]
 
     me = client.get("/api/me")

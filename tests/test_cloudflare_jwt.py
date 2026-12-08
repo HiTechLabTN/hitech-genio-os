@@ -14,7 +14,7 @@ import jwt as pyjwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from conftest import api_client, jwks_for, jwt_token
+from conftest import api_client, jwks_for, jwt_token, reset_jwks_cache
 from core import security
 
 TEAM = "hitechtest.cloudflareaccess.com"
@@ -26,7 +26,7 @@ PROTECTED = "/api/i18n/fr"
 @pytest.fixture()
 def cf(server, monkeypatch, signing_key):
     """فعّل التحقّق، و امنع أي اتصال شبكة: الـ JWKS متاعنا."""
-    security._JWKS_CACHE.clear()
+    reset_jwks_cache()
     config = dict(server.engine.config)
     config["security"] = {
         **config["security"],
@@ -34,7 +34,10 @@ def cf(server, monkeypatch, signing_key):
         "cloudflare_access": {"team_domain": TEAM, "audience": [AUD], "jwks_url": ""},
     }
     monkeypatch.setattr(server.engine, "config", config, raising=False)
-    monkeypatch.setattr(security, "_jwks", lambda url: jwks_for(signing_key.public_key(), KID))
+    # `**_kwargs`: `_jwks` تاخذ `refresh=True` لـ kid جديد — البديل يخدم الزوز
+    monkeypatch.setattr(
+        security, "_jwks", lambda url, **_kwargs: jwks_for(signing_key.public_key(), KID)
+    )
     return signing_key
 
 
@@ -146,8 +149,12 @@ def test_loopback_does_not_need_a_jwt(server, cf):
     assert diag["rule"] == "loopback"
 
 
-def test_audience_check_is_optional_but_team_domain_is_not(server, cf, monkeypatch, signing_key):
-    """بلا audience في الإعدادات: التوقيع و iss يكفيو (وثّقنا هالسلوك)."""
+def test_verification_without_an_audience_is_refused(server, cf, monkeypatch, signing_key):
+    """بلا `audience`: التحقّق ناقص (أي تطبيق على الـ team يعدّي) ⇒ رفض مفهوم.
+
+    قبل: كان يعدّي بالتوقيع و `iss` برك. توّا: `config_invalid` ⇒ 403، و السبب
+    (مع اسم `GENIO_CF_ACCESS_AUD`) في جسم الردّ و في `/api/diag`.
+    """
     config = dict(server.engine.config)
     config["security"] = {
         **config["security"],
@@ -155,8 +162,9 @@ def test_audience_check_is_optional_but_team_domain_is_not(server, cf, monkeypat
     }
     monkeypatch.setattr(server.engine, "config", config, raising=False)
     status, diag = _verdict(server, "172.17.0.2", _token(signing_key, aud=["anything"]))
-    assert status == 200
-    assert diag["cf_jwt"] == "valid"
+    assert status == 403
+    assert diag["cf_jwt"] == "config_invalid"
+    assert diag["config_errors"]
 
 
 def test_unconfigured_team_keeps_the_legacy_header_rule(server, monkeypatch):

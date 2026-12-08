@@ -181,6 +181,8 @@
         <button id="gioAuthSubmit" class="gio-btn primary" type="submit" data-i18n="action.login">ادخل</button>
       </div>
     </form>
+    <!-- تسجيل حساب جديد: نفس الكارطة، تبدّل الوضع (login ↔ register) -->
+    <p><button id="gioAuthSwitch" class="gio-btn ghost" type="button">ما عندكش حساب؟ سجّل</button></p>
     <p id="gioAuthFoot" class="gio-muted gio-small"></p>
     <div id="gioLocale" class="gio-locales" aria-label="Language"></div>
   </div>
@@ -433,6 +435,28 @@
       <pre id="updateBox" style="font-size:0.72rem;background:#000;padding:8px;border-radius:6px;direction:ltr;text-align:left;max-height:140px;overflow:auto;" data-i18n="v8.admin.ready">جاهز...</pre>
     </div>
   </div>
+
+  <!-- الحسابات والأدوار والجلسات: /api/admin/users + /api/auth/sessions -->
+  <div class="panel" id="gioAdminPanel" hidden>
+    <div class="panel-title">
+      <span data-i18n="v8.admin.users.title">👥 Comptes de la plateforme</span>
+      <button class="btn secondary" type="button" onclick="gioAdminRefresh()" data-i18n="v8.admin.users.refresh">↻ Actualiser</button>
+    </div>
+    <div class="gio-admin-head">
+      <span data-i18n="v8.admin.users.email">E-mail</span>
+      <span data-i18n="v8.admin.users.name">Nom</span>
+      <span data-i18n="v8.admin.users.role">Rôle</span>
+      <span data-i18n="v8.admin.users.state">État</span>
+    </div>
+    <div id="gioAdminUsers" class="gio-admin-rows"></div>
+
+    <div class="panel-title" style="margin-top:14px;">
+      <span data-i18n="v8.admin.sessions.title">🔑 Mes sessions actives</span>
+      <button class="btn secondary" type="button" onclick="gioRevokeOtherSessions()" data-i18n="v8.admin.sessions.revoke_others">Révoquer les autres</button>
+    </div>
+    <p id="gioAdminSessionsEmpty" class="gio-muted gio-small" hidden data-i18n="v8.admin.sessions.none">Aucune session active</p>
+    <div id="gioAdminSessions" class="gio-admin-rows"></div>
+  </div>
 </section>
 
 <script>
@@ -462,6 +486,7 @@ function openTab(tabId, btn) {
     setTimeout(onResize3D, 60);
   }
   if(tabId === "tab-ops") loadMemoryLedger();
+  if(tabId === "tab-admin" && typeof window.gioAdminRefresh === "function") window.gioAdminRefresh();
 }
 
 function logKawaliss(msg) {

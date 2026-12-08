@@ -73,7 +73,7 @@ docker compose up -d
 | `/api/*` | loopback، ولا `trusted_networks` + هيدر Cloudflare، ولا `trusted_proxies` | حطّ `security.api_token` ولا `GENIO_API_TOKEN`، ولا زيد شبكاتك في `GENIO_TRUSTED_NETWORKS` |
 | `/api/shell` | **مقفول** + admin برك | `security.enable_shell` ولا `GENIO_ENABLE_SHELL=1` (لازم جلسة owner/admin) |
 | `/api/update/apply` | **مقفول** | `security.enable_update` |
-| أوّل حساب | `POST /api/auth/bootstrap` (owner) | بعدو كل `/api` تحتاج جلسة + CSRF |
+| أوّل حساب | `POST /api/auth/bootstrap` (owner) — من loopback برك، ولا بهيدر `X-Genio-Bootstrap-Token` (توكن `GENIO_BOOTSTRAP_TOKEN` في `genio.env` 600) | بعدو كل `/api` تحتاج جلسة + CSRF |
 
 التوكن يتزاد تلقائيًا في كل طلب `/api` إذا كان في `localStorage.genio_token`
 (تنجّم تدخل بـ `?token=...` مرّة وحدة والواجهة تحفظو).

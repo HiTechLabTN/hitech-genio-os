@@ -9,7 +9,7 @@ VENV ?= $(shell sh scripts/venv_path.sh)
 GIO_HOST ?= 127.0.0.1
 GIO_PORT ?= 8099
 
-.PHONY: help venv install lock hooks run test verify-prod compile backup backups clean
+.PHONY: help venv install lock hooks run test test-mutations verify-prod compile backup backups clean
 
 help:
 	@echo "make venv      — مسار الـ venv المستعمل ($(VENV))"
@@ -18,6 +18,7 @@ help:
 	@echo "make hooks     — تفعيل .githooks/commit-msg (حماية هوية الكوميتات)"
 	@echo "make run       — تشغيل المنصّة محليًا على $(GIO_HOST):$(GIO_PORT)"
 	@echo "make test      — pytest (المجموعة كاملة)"
+	@echo "make test-mutations — كل عطب معروف لازم يطيّح تستاتو (هارنس #7)"
 	@echo "make verify-prod — فحص الإنتاج على TN (كود + API + SSE + IP)"
 	@echo "make compile   — فحص syntax لكل الـ Python"
 	@echo "make backup    — نسخة احتياطية (DB + workspace + memory + rag_docs)"
@@ -44,6 +45,11 @@ run:
 
 test:
 	$(VENV)/bin/$(PY) -m pytest -q
+
+# هارنس الميوتيشن: يبدّل الكود، يتأكّد اللي التستات تطيح، و يرجّع الملفات
+# (بلا اعتماد على git: يرجّع البايتات اللي قراها و يتأكّد بالsha256)
+test-mutations:
+	$(VENV)/bin/$(PY) scripts/mutation_check.py
 
 verify-prod:
 	sh scripts/verify_production.sh

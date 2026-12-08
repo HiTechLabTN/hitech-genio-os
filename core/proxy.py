@@ -45,6 +45,11 @@ def _engine(request: Request):
     return getattr(getattr(app, "state", None), "engine", None)
 
 
+def engine(request: Request):
+    """نفس `_engine` للـ routes اللي تحتاج إعدادات الثقة (ماشي هيدرات)."""
+    return _engine(request)
+
+
 def trusted_peer(request: Request) -> bool:
     """نصدّقو هيدرات البروكسي؟
 

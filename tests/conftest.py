@@ -23,6 +23,8 @@ for _var in (
     "GENIO_ENABLE_UPDATE",
     "GENIO_CF_ACCESS_TEAM_DOMAIN",
     "GENIO_CF_ACCESS_AUD",
+    "GENIO_BOOTSTRAP_TOKEN",
+    "GENIO_OWNER_EMAILS",
 ):
     os.environ.pop(_var, None)
 
@@ -80,11 +82,14 @@ def api_client(server, peer: str = "127.0.0.1", port: int = 50000):
 
 
 def reset_jwks_cache() -> None:
-    """بلا JWKS و بلا فشل مخزّن من اختبار آخر: المفتاح يتغيّر من ملف لملف."""
+    """بلا JWKS، بلا فشل، بلا ثروتل تجاوز، و بلا تحذير مخزّن من اختبار آخر."""
     from core import security
 
     security._JWKS_CACHE.clear()
     security._JWKS_FAILURES.clear()
+    security._JWKS_REFRESHED.clear()
+    security._JWKS_WARNED.clear()
+    security._JWKS_INFLIGHT.clear()
 
 
 @pytest.fixture(scope="session")

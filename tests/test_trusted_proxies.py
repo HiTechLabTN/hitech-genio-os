@@ -180,6 +180,9 @@ def test_diag_answers_a_blocked_peer_without_leaking_the_networks(server):
     assert body["trusted"] is False
     assert body["peer"] == "203.0.113.5" and body["client_ip"] == "203.0.113.5"
     assert "trusted_networks" not in body
+    # نفس الحساسية: قائمة CIDR ما تتسرّبش لـ peer مبلوكّي، أما الحكم البولياني يتعرض
+    assert "header_only_networks" not in body
+    assert "audience_unchecked" in body
 
 
 def test_matches_handles_plain_ips_and_garbage():

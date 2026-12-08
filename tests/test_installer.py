@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import subprocess
 from pathlib import Path
 
@@ -182,6 +183,36 @@ def test_check_mode_flags_an_installed_unit_that_ignores_genio_env(tmp_path):
     output = check.stdout + check.stderr
     assert "genio.env" in output, output
     assert "/etc/genio-os/genio.env" in output, output
+
+
+def test_dry_run_writes_the_env_template_as_600(tmp_path):
+    """الوحدة تقرا `/etc/genio-os/genio.env`: الانستالر يخلقو، أمّا 600."""
+    result = _run_dry(tmp_path / "inst")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    env_file = tmp_path / "inst" / "etc" / "genio-os" / "genio.env"
+    assert env_file.is_file()
+    assert stat.S_IMODE(env_file.stat().st_mode) == 0o600, oct(env_file.stat().st_mode)
+
+    text = env_file.read_text(encoding="utf-8")
+    assert text == (ROOT / "deployment" / "genio.env.template").read_text(encoding="utf-8")
+    assert "GENIO_CF_ACCESS_AUD" in text and "GENIO_CF_ACCESS_TEAM_DOMAIN" in text
+    # كل شي معطّل بالكومنتار: الملف ما يبدّلش السلوك كي يتخلق
+    assert all(line.strip() == "" or line.strip().startswith("#") for line in text.splitlines())
+
+
+def test_dry_run_keeps_an_existing_env_file(tmp_path):
+    """الملف موجود (ينجّم يكون فيه أسرار) ⇒ ما نمسّوهش."""
+    inst = tmp_path / "inst"
+    env_file = inst / "etc" / "genio-os" / "genio.env"
+    env_file.parent.mkdir(parents=True)
+    env_file.write_text("GENIO_CF_ACCESS_AUD=mine\n", encoding="utf-8")
+    os.chmod(env_file, 0o600)
+
+    result = _run_dry(inst)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert env_file.read_text(encoding="utf-8") == "GENIO_CF_ACCESS_AUD=mine\n"
+    assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
 
 
 def test_installer_fails_without_a_repo(tmp_path):

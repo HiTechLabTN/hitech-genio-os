@@ -11,6 +11,8 @@ Environment=GENIO_DATA_DIR=/data/genio-os
 Environment=GENIO_BACKUP_DIR=/data/genio-os/backups
 Environment=GENIO_BACKUP_KEEP=14
 Environment=GENIO_BACKUP_DAYS=30
+# الأرشيف فيه قاعدة البيانات (hashes كلمات السرّ): 600، ماشي 644
+UMask=0077
 ExecStart=/bin/bash /data/genio-os/scripts/backup.sh
 Nice=10
 IOSchedulingClass=idle

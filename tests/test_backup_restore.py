@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import stat
 import subprocess
 import tarfile
 from pathlib import Path
@@ -155,6 +156,39 @@ def test_dry_run_writes_nothing(tmp_path):
     result = _sh(RESTORE, "--from", "latest", "--into", str(target), "--dry-run", env=_env(data))
     assert result.returncode == 0, result.stdout + result.stderr
     assert not target.exists()
+
+
+def test_archives_are_private_to_their_owner(tmp_path):
+    """الأرشيف فيه القاعدة (hashes كلمات السرّ): 600 دايماً، حتّى تحت umask 022."""
+    data = _data_dir(tmp_path)
+    # umask 022 / 002 هي اللي عند cron، systemd، و الصدفة العادية
+    result = subprocess.run(
+        ["bash", "-c", f'umask 022; exec bash "{BACKUP}"'],
+        capture_output=True,
+        text=True,
+        env=_env(data),
+    )
+    assert result.returncode == 0, result.stderr
+
+    archives = sorted((data / "backups").glob("genio-*.tar.gz"))
+    assert len(archives) == 1
+    checksum = Path(str(archives[0]) + ".sha256")
+    assert checksum.exists()
+
+    for path in (archives[0], checksum):
+        mode = stat.S_IMODE(path.stat().st_mode)
+        assert mode == 0o600, f"{path.name}: {oct(mode)}"
+        assert mode & 0o077 == 0, f"{path.name} مقروء من غير المالك: {oct(mode)}"
+
+
+def test_the_backup_unit_and_script_force_a_private_umask():
+    """الوحدة (systemd) و السكريبت (أي مشغّل آخر) يغلّبو umask 077 و يثبّتو 600."""
+    service = (ROOT / "deployment" / "genio-backup.service").read_text(encoding="utf-8")
+    assert "UMask=0077" in service
+
+    script = BACKUP.read_text(encoding="utf-8")
+    assert "umask 077" in script
+    assert 'chmod 600 "${ARCHIVE}" "${ARCHIVE}.sha256"' in script
 
 
 def test_units_exist_and_point_at_the_production_directory():

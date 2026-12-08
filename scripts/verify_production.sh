@@ -4,10 +4,13 @@
 #   make verify-prod                      # = sh scripts/verify_production.sh
 #   GENIO_VERIFY_EMAIL=… GENIO_VERIFY_PASSWORD=… sh scripts/verify_production.sh
 #   sh scripts/verify_production.sh --code-only     # بلا شبكة (git + ملفات)
+#   sh scripts/verify_production.sh --allow-weak-trust   # يتجاوز فحص الثقة
 #
 # الفحوصات:
 #   1) الكود: HEAD = origin/main (0 0) و الملفات الحرجة موجودة
 #   2) /api/diag من الـ loopback: 200 + rule=loopback + peer=127.0.0.1
+#      + الثقة مكمّلة: audience_unchecked=false و header_only_networks فارغة
+#        (بلا --allow-weak-trust هالفحص يفشّل)
 #   3) /api/status: version، workspace داخل مجلد التثبيت
 #   4) الواجهة: / ترجع 200 و فيها علامة النسخة الجديدة (data-i18n + v8 tabs)
 #   5) /api/i18n: ar-TN → rtl، fr/en → ltr، مفاتيح v8 موجودة
@@ -27,12 +30,14 @@ EMAIL="${GENIO_VERIFY_EMAIL:-}"
 PASSWORD="${GENIO_VERIFY_PASSWORD:-}"
 CODE_ONLY=0
 SKIP_PUBLIC=0
+ALLOW_WEAK_TRUST=0
 
 for arg in "$@"; do
   case "$arg" in
     --code-only) CODE_ONLY=1 ;;
     --no-public) SKIP_PUBLIC=1 ;;
-    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
+    --allow-weak-trust) ALLOW_WEAK_TRUST=1 ;;
+    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
     *) echo "verify: arg غير معروف: $arg" >&2; exit 2 ;;
   esac
 done
@@ -168,6 +173,46 @@ else
     || fail "diag: peer = '$DIAG_PEER' (المتوقّع 127.0.0.1 — تحقّق من GENIO_VERIFY_URL)"
   [ -n "$DIAG_GATE" ] && pass "diag: gate = $DIAG_GATE" \
     || skip "diag: gate ناقص (web/server.py قديم — git pull و restart)"
+
+  # الثقة: نفس الحقول اللي يحسبها security.trust_mode_summary. team_domain
+  # معمّر بلا audience = أي تطبيق Access على نفس الفريق يعدّي؛ و team_domain
+  # فارغ = أي peer موثوق يعدّي بهيدر يتزوّر. الإنتاج ما يعدّيش في الحالتين
+  # كان ما تحبّش: --allow-weak-trust للاستثناء المؤقّت.
+  TRUST_STATE=""
+  if [ -n "$PY" ]; then
+    TRUST_STATE=$("$PY" -c 'import json, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    print("unknown"); raise SystemExit
+if not isinstance(data, dict):
+    print("unknown"); raise SystemExit
+missing = [k for k in ("audience_unchecked", "header_only_networks") if k not in data]
+if missing:
+    print("unknown:" + ",".join(missing)); raise SystemExit
+weak = []
+if data.get("audience_unchecked"):
+    weak.append("audience_unchecked=true")
+nets = data.get("header_only_networks") or []
+if nets:
+    weak.append("header_only_networks=" + ",".join(str(n) for n in nets))
+print("ok" if not weak else "weak:" + "; ".join(weak))' /tmp/genio-verify-diag.json 2>/dev/null)
+  fi
+  case "$TRUST_STATE" in
+    ok) pass "diag: الثقة متحقّقة (audience_unchecked=false، header_only_networks فارغة)" ;;
+    weak:*)
+      detail=${TRUST_STATE#weak:}
+      if [ "$ALLOW_WEAK_TRUST" = "1" ]; then
+        skip "diag: ثقة ضعيفة ($detail) — تجاوزناها بـ --allow-weak-trust"
+      else
+        fail "diag: ثقة ضعيفة ($detail) — عمّر team_domain و audience (GENIO_CF_ACCESS_AUD فـ /etc/genio-os/genio.env) و اعمل restart، ولا استعمل --allow-weak-trust للاستثناء المؤقّت"
+      fi
+      ;;
+    unknown|unknown:*)
+      skip "diag: ما لقيتش audience_unchecked/header_only_networks (web/server.py قديم — git pull و restart)"
+      ;;
+    *) skip "diag: فحص الثقة ما تمّاش (جواب /api/diag ماشي صالح)" ;;
+  esac
 fi
 
 # ---------------------------------------------------------------------------

@@ -128,7 +128,8 @@ def test_env_audience_silences_the_empty_audience_warning(server, monkeypatch, c
     with caplog.at_level(logging.WARNING, logger="genio.security"):
         summary = security.warn_trust_mode(server.engine)
 
-    assert summary == {"header_only_networks": [], "audience_unchecked": False}
+    assert summary["header_only_networks"] == []
+    assert summary["config_errors"] == []
     assert not caplog.records
 
 
@@ -140,7 +141,8 @@ def test_env_team_domain_silences_the_header_only_warning(server, monkeypatch, c
     with caplog.at_level(logging.WARNING, logger="genio.security"):
         summary = security.warn_trust_mode(server.engine)
 
-    assert summary == {"header_only_networks": [], "audience_unchecked": False}
+    assert summary["header_only_networks"] == []
+    assert summary["config_errors"] == []
     assert not caplog.records
 
 
@@ -190,7 +192,9 @@ def test_env_audience_is_enforced_on_the_tunnel(server, monkeypatch, signing_key
     """الـ audience من الـ env يتفحّص فعلاً: `aud` آخر ⇒ 403 `bad_audience`."""
     _config(server, monkeypatch, team_domain=CONFIG_TEAM, audience=[])
     monkeypatch.setenv("GENIO_CF_ACCESS_AUD", ENV_AUD)
-    monkeypatch.setattr(security, "_jwks", lambda url: jwks_for(signing_key.public_key(), KID))
+    monkeypatch.setattr(
+        security, "_jwks", lambda url, **_kwargs: jwks_for(signing_key.public_key(), KID)
+    )
     client = api_client(server, TUNNEL_PEER)
 
     good = jwt_token(signing_key, team=CONFIG_TEAM, audience=[ENV_AUD], kid=KID)

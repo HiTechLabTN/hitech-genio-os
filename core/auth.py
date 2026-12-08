@@ -228,6 +228,33 @@ def create_user(
     return get_user(conn, user_id) or {}
 
 
+def backfill_platform_owners(conn: sqlite3.Connection) -> int:
+    """Promeut les comptes existants dont l'email est dans la liste courante.
+
+    `ensure_platform_owner` ne passe que par les chemins qui ouvrent une session
+    (inscription, connexion, session existante). Un compte créé avant que son
+    adresse ne figure dans `GENIO_OWNER_EMAILS` resterait membre tant que son
+    propriétaire ne se connecte pas : cette fonction rattrape ces lignes à
+    chaque ouverture de base. Idempotente ; retourne le nombre de promotions.
+    """
+    emails = owner_emails()
+    if not emails:
+        return 0
+    placeholders = ",".join("?" for _ in emails)
+    rows = conn.execute(
+        f"SELECT id, role FROM users WHERE lower(email) IN ({placeholders})",
+        tuple(emails),
+    ).fetchall()
+    promoted = 0
+    for row in rows:
+        if str(row["role"] or "") != "owner":
+            set_role(conn, int(row["id"]), "owner")
+            promoted += 1
+    if promoted:
+        conn.commit()
+    return promoted
+
+
 def ensure_platform_owner(
     conn: sqlite3.Connection, user: Optional[Dict[str, Any]]
 ) -> Optional[Dict[str, Any]]:

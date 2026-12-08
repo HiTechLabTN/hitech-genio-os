@@ -80,7 +80,15 @@ def test_script_covers_every_required_check():
 
 
 @contextmanager
-def _stub_server(install_dir: Path, *, rule: str = "loopback", peer: str = "127.0.0.1"):
+def _stub_server(
+    install_dir: Path,
+    *,
+    rule: str = "loopback",
+    peer: str = "127.0.0.1",
+    audience_unchecked: bool = False,
+    header_only_networks=(),
+    omit_trust_fields: bool = False,
+):
     """سيرفر HTTP مزيّف: يخلّي السكريبت يعدّي بلا خدمة حقيقية و بلا شبكة."""
 
     class Handler(BaseHTTPRequestHandler):
@@ -98,14 +106,18 @@ def _stub_server(install_dir: Path, *, rule: str = "loopback", peer: str = "127.
         def do_GET(self):
             path = self.path.split("?")[0]
             if path == "/api/diag":
-                self._send(200, {
+                diag = {
                     "ok": True,
                     "trusted": True,
                     "gate": "trust",
                     "rule": rule,
                     "peer": peer,
                     "client_ip": peer,
-                })
+                }
+                if not omit_trust_fields:
+                    diag["audience_unchecked"] = audience_unchecked
+                    diag["header_only_networks"] = list(header_only_networks)
+                self._send(200, diag)
             elif path == "/api/status":
                 self._send(200, {
                     "telemetry": {
@@ -146,9 +158,9 @@ def _live_repo(tmp_path: Path) -> Path:
     return repo
 
 
-def _run_full(repo: Path, url: str):
+def _run_full(repo: Path, url: str, *extra):
     return _sh(
-        [str(SCRIPT), "--no-public"],
+        [str(SCRIPT), "--no-public", *extra],
         cwd=repo,
         env={"GENIO_INSTALL_DIR": str(repo), "GENIO_VERIFY_URL": url, "PATH": "/usr/bin:/bin"},
     )
@@ -163,6 +175,61 @@ def test_full_run_checks_diag_from_loopback(tmp_path):
     assert "diag: rule = loopback" in result.stdout
     assert "diag: peer = 127.0.0.1" in result.stdout
     assert "diag: gate = trust" in result.stdout
+    assert "diag: الثقة متحقّقة" in result.stdout
+
+
+def test_full_run_fails_when_the_audience_is_unchecked(tmp_path):
+    """team_domain معمّر بلا audience: التحقّق ما يغطّيش التطبيق ⇒ الإنتاج ما يعدّيش."""
+    repo = _live_repo(tmp_path)
+    with _stub_server(repo, audience_unchecked=True) as url:
+        result = _run_full(repo, url)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "diag: ثقة ضعيفة" in result.stdout
+    assert "audience_unchecked=true" in result.stdout
+    assert "--allow-weak-trust" in result.stdout
+    assert "GENIO_CF_ACCESS_AUD" in result.stdout
+
+
+def test_full_run_fails_when_header_only_networks_remain(tmp_path):
+    """team_domain فارغ: شبكات تتوكّل على هيدر Cloudflare بلا توقيع ⇒ ما يعدّيش."""
+    repo = _live_repo(tmp_path)
+    with _stub_server(repo, header_only_networks=["10.0.0.0/8", "172.16.0.0/12"]) as url:
+        result = _run_full(repo, url)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "diag: ثقة ضعيفة" in result.stdout
+    assert "header_only_networks=10.0.0.0/8,172.16.0.0/12" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "kwargs, weak",
+    [
+        ({"audience_unchecked": True}, "audience_unchecked=true"),
+        ({"header_only_networks": ["10.0.0.0/8"]}, "header_only_networks=10.0.0.0/8"),
+        (
+            {"audience_unchecked": True, "header_only_networks": ["172.16.0.0/12"]},
+            "audience_unchecked=true; header_only_networks=172.16.0.0/12",
+        ),
+    ],
+)
+def test_allow_weak_trust_downgrades_the_failure_to_a_skip(tmp_path, kwargs, weak):
+    """`--allow-weak-trust`: الثقة الضعيفة تتسجّل كتجاوز صريح بدل ما تفشّل."""
+    repo = _live_repo(tmp_path)
+    with _stub_server(repo, **kwargs) as url:
+        result = _run_full(repo, url, "--allow-weak-trust")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert weak in result.stdout
+    assert "تجاوزناها بـ --allow-weak-trust" in result.stdout
+    # تخطّي مسجّل بصراحة، ماشي فشل
+    assert "❌ diag: ثقة ضعيفة" not in result.stdout
+
+
+def test_a_server_without_the_trust_fields_is_only_a_skip(tmp_path):
+    """web/server.py قديم ما يعرضش الحقول: تخطّي، ماشي فشل — الفحص 2 يكفي."""
+    repo = _live_repo(tmp_path)
+    with _stub_server(repo, omit_trust_fields=True) as url:
+        result = _run_full(repo, url)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "ما لقيتش audience_unchecked/header_only_networks" in result.stdout
 
 
 def test_diag_check_fails_when_the_peer_is_not_loopback(tmp_path):

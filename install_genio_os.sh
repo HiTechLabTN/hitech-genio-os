@@ -335,6 +335,39 @@ else
     warn_msg "deployment/genio-os.service ما موجودش — ما نكتبوش وحدة من راسنا"
 fi
 
+# --- 4b. /etc/genio-os/genio.env (600): البيئة اللي يقراها systemd -------------
+# الوحدة فيها `EnvironmentFile=-/etc/genio-os/genio.env`: بلاه، GENIO_CF_ACCESS_AUD
+# و الباقي ما يتقراوش كان من الـ environment متاع systemd.
+# ما نكتبوهش إلا كان ما موجودش: الملف ينجّم يكون فيه أسرار المستعمل.
+ENV_TEMPLATE="${INSTALL_DIR}/deployment/genio.env.template"
+ENV_TARGET="${GENIO_ENV_FILE:-/etc/genio-os/genio.env}"
+if [ "${DRY_RUN}" = "1" ]; then
+    # DRY_RUN ما يمسّش /etc: نكتبو في مجلّد التثبيت باش يتشاف و يتستّى
+    ENV_TARGET="${INSTALL_DIR}/etc/genio-os/genio.env"
+fi
+ENV_DIR="$(dirname "${ENV_TARGET}")"
+
+if [ ! -f "${ENV_TEMPLATE}" ]; then
+    warn_msg "deployment/genio.env.template ما موجودش — ما نكتبوش genio.env"
+elif [ -f "${ENV_TARGET}" ]; then
+    info_msg "${ENV_TARGET} موجود — نخلّيوه كيما هو (إعداداتك ما تتحذفش)"
+elif [ "${DRY_RUN}" = "1" ]; then
+    mkdir -p "${ENV_DIR}"
+    install -m 600 "${ENV_TEMPLATE}" "${ENV_TARGET}"
+    info_msg "DRY_RUN: genio.env في ${ENV_TARGET} (600)"
+elif [ "$(id -u)" = "0" ]; then
+    install -d -m 750 "${ENV_DIR}"
+    install -m 600 -o root -g root "${ENV_TEMPLATE}" "${ENV_TARGET}"
+    ok_msg "genio.env تخلق في ${ENV_TARGET} (600، root)"
+elif [ -n "${SUDO}" ]; then
+    ${SUDO} install -d -m 750 "${ENV_DIR}" \
+        && ${SUDO} install -m 600 -o root -g root "${ENV_TEMPLATE}" "${ENV_TARGET}" \
+        && ok_msg "genio.env تخلق في ${ENV_TARGET} (600، root)" \
+        || warn_msg "ما قدرناش نخلقو ${ENV_TARGET} — انسخو من ${ENV_TEMPLATE} و chmod 600"
+else
+    warn_msg "بلا root/sudo: ما نخلقوش ${ENV_TARGET} — انسخو من ${ENV_TEMPLATE} و chmod 600"
+fi
+
 # --- 5. فحص + تشغيل ------------------------------------------------------------
 step_header "[5/5] الفحص والتشغيل"
 "${INSTALL_DIR}/venv/bin/python" -m compileall -q "${INSTALL_DIR}/core" "${INSTALL_DIR}/web" 2>/dev/null \
@@ -368,7 +401,7 @@ done
 
 if [ "${READY}" = "1" ]; then
     ok_msg "المنصّة تخدم على http://127.0.0.1:${PORT} (محلي فقط)"
-    info_msg "أوّل حساب: POST /api/auth/bootstrap — وبعدها token ولا Cloudflare Access"
+    info_msg "أوّل حساب: POST /api/auth/bootstrap من نفس الجهاز (loopback) — من بعيد: GENIO_BOOTSTRAP_TOKEN في ${ENV_TARGET}"
 else
     warn_msg "الخدمة ما جاوبتش — شوف: journalctl -u ${SERVICE_NAME} -n 50"
 fi
