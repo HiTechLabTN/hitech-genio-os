@@ -1,7 +1,9 @@
-"""Vérification que loopback + Cloudflare headers require un JWT valide.
+"""Découpe loopback / tunnel : deux règles qui ne doivent pas fusionner.
 
-كود جديد: كان team_domain معمّر، أي طلب من 127.0.0.1 مع هيدرات CF
-ي 튕 겨 403 ما كي كان عندو JWT صالح. هالاختبار يثبت هالقاعدة.
+- loopback + هيدرات CF (عدّى على cloudflared، tunnel) و team_domain معمّر:
+  يلزمو JWT صالح، وإلا 403.
+- loopback بلا حتى هيدر CF: مشغّل محلي، يعدّي حتى كان إعداد Cloudflare
+  ناقص (`config_invalid`) — باش المنصّة تبقى قابلة للاستعمال على 127.0.0.1.
 """
 
 from tests.test_auth import _bootstrap, PASSWORD
@@ -55,21 +57,45 @@ def test_loopback_with_valid_cf_jwt_is_allowed(server, signing_key, monkeypatch)
     assert "missing" not in error.lower(), f"JWT was ignored, not verified: {error}"
 
 
-def test_loopback_without_cf_headers_is_blocked_when_team_is_configured(server, monkeypatch):
-    """127.0.0.1 بدون هيدرات CF = 403 lorsque team_domain معمّر."""
+def test_loopback_without_cf_headers_works_when_team_is_configured(server, monkeypatch):
+    """127.0.0.1 بدون هيدرات CF = المشغّل المحلي: يعدّي حتى كي team_domain معمّر.
+
+    هالطلب ما عدّاش على cloudflared (ما فمّاش هيدرات CF)، فما عندوش علاقة
+    بهويّة Cloudflare: يجب أن يبقى يخدم باش config ناقص ما يسدّش الباب على
+    صاحب الجهاز (403 config_invalid كان يمنع حتى الـ login المحلي).
+    """
     team = "testteam.cloudflareaccess.com"
     monkeypatch.setenv("GENIO_CF_ACCESS_TEAM_DOMAIN", team)
 
     _bootstrap(api_client(server))
     client = api_client(server)
 
-    denied = client.post(
-        "/api/admin/users",
-        json={"email": "test@hitech.tn", "password": PASSWORD, "display_name": "Test"},
-        headers={"X-Genio-CSRF": "fake"},
+    resp = client.post(
+        "/api/auth/register",
+        json={"email": "local@hitech.tn", "password": PASSWORD, "display_name": "Local"},
     )
-    assert denied.status_code == 403
-    assert "Cloudflare identity" in denied.json()["error"]
+    assert resp.status_code == 200, f"Local registration refused: {resp.status_code} {resp.text}"
+    assert resp.json()["user"]["role"] == "member"
+
+
+def test_a_trusted_proxy_cannot_reopen_the_tunnel_without_a_jwt(server, monkeypatch):
+    """127.0.0.1 في trusted_proxies ما يعاودش يفتح الـ tunnel كي team معمّر.
+
+    nginx/tunnel يكلّم التطبيق من loopback: كان المشغّل حطّ 127.0.0.1 في
+    `trusted_proxies`، قاعدة البروكسي ما لازماش تتجاوز فحص الـ JWT.
+    """
+    monkeypatch.setenv("GENIO_CF_ACCESS_TEAM_DOMAIN", "testteam.cloudflareaccess.com")
+    monkeypatch.setenv("GENIO_CF_ACCESS_AUD", "test-audience")
+    monkeypatch.setenv("GENIO_TRUSTED_PROXIES", "127.0.0.1")
+
+    _bootstrap(api_client(server))
+    client = api_client(server)
+
+    denied = client.get("/api/i18n/fr", headers=dict(CF_TRANSPORT))
+    assert denied.status_code == 403, denied.text
+
+    # بلا هيدرات CF، نفس الـ peer يبقى مشغّل محلي و يخدم
+    assert client.get("/api/i18n/fr").status_code == 200
 
 
 def test_loopback_without_cf_headers_works_in_header_only_mode(server, legacy_header_trust):

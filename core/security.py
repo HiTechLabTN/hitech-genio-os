@@ -7,7 +7,10 @@ Three guarantees, enforced in one place so they cannot drift from the API:
    that carries Cloudflare evidence. Once ``security.cloudflare_access``
    names a team domain, evidence means a **verified** ``Cf-Access-Jwt-Assertion``
    (JWKS signature + ``iss`` + ``aud`` + ``exp``), not the presence of a header.
-   An API token bypasses the peer check.
+   A loopback request carrying **no** Cloudflare transport header at all is the
+   machine's own operator (not the tunnel), and stays trusted even when the
+   Cloudflare config is incomplete — otherwise a bad ``audience`` would lock the
+   local owner out of the app. An API token bypasses the peer check.
 2. A configured token must be presented (``X-Genio-Token``, ``Authorization:
    Bearer`` or ``?token=``), compared in constant time.
 3. Dangerous capabilities (``/api/shell``, ``/api/update/apply``) stay **off**
@@ -489,11 +492,12 @@ def warn_trust_mode(engine: Any) -> Dict[str, Any]:
         )
     if errors:
         LOGGER.error(
-            "cloudflare_access is not usable for verification: %s — طلبات الشبكات "
-            "الموثوقة مرفوضة (403) حتّى يتصلّح الإعداد: عمّر team_domain و audience"
+            "cloudflare_access is not usable for verification: %s — طلبات الـ tunnel "
+            "مرفوضة (403) حتّى يتصلّح الإعداد: عمّر team_domain و audience"
             " (config.json ولا GENIO_CF_ACCESS_TEAM_DOMAIN / GENIO_CF_ACCESS_AUD في "
             "/etc/genio-os/genio.env)، ولا خلّي team_domain فارغ باش ترجع للوضع "
-            "القديم header_only.",
+            "القديم header_only. طلبات loopback المحلية (بلا هيدرات Cloudflare) "
+            "تبقى تخدم: المشغّل ينجّم يدخل على 127.0.0.1 و يصلّح الإعداد.",
             "; ".join(errors),
         )
     for item in extra:
@@ -747,9 +751,18 @@ def cloudflare_verdict(request: Request, engine: Any) -> str:
     """واش الهويّة متاع Cloudflare مثبتة، و علاش لا — للتشخيص."""
     if not cloudflare_access(engine)["team_domain"]:
         # الوضع القديم: وجود أي هيدر CF، بلا توقيع
-        present = any((request.headers.get(name) or "").strip() for name in CLOUDFLARE_HEADERS)
-        return "header_only" if present else "missing"
+        return "header_only" if carries_cloudflare_transport(request) else "missing"
     return verify_cloudflare_jwt(request, engine)
+
+
+def carries_cloudflare_transport(request: Request) -> bool:
+    """الطلب فيه أثر نقل Cloudflare؟
+
+    `cloudflared` يكلّم uvicorn من 127.0.0.1 و يزيد هيدرات النقل دايًما،
+    حتى كان الطلب الأصلي جاي من الإنترنت. طلب loopback **بلا** حتى هيدر من
+    هاذوما هو مشغّل محلي على نفس الجهاز، ماشي tunnel.
+    """
+    return any((request.headers.get(name) or "").strip() for name in CLOUDFLARE_HEADERS)
 
 
 def cloudflare_evidence(request: Request, engine: Any) -> bool:
@@ -760,7 +773,7 @@ def cloudflare_evidence(request: Request, engine: Any) -> bool:
     """
     if cloudflare_access(engine)["team_domain"]:
         return verify_cloudflare_jwt(request, engine) == "valid"
-    return any((request.headers.get(name) or "").strip() for name in CLOUDFLARE_HEADERS)
+    return carries_cloudflare_transport(request)
 
 
 def _matches(host: str, entries: List[str]) -> bool:
@@ -794,21 +807,24 @@ def trust_reason(request: Request, engine: Any) -> str:
     محلي — هو جاي من tunnel nonemployee، و لازم ي 우유를 JWT.
     """
     host = peer_host(request)
-    if _matches(host, trusted_proxies(engine)):
-        # trusted_proxies (مثلاً proxy صريح في الكونفيغ): نصدّقو الهيدرات
-        # فقط كان ف满意的 JWT (او header_only كي team_domain فارغ).
-        return "trusted_proxies"
+    team = cloudflare_access(engine)["team_domain"]
     if _is_loopback(host):
-        # loopback برك: كي team_domain معمّر، لازم JWT أيضًا.
-        # بلا هالشرط، أي حدّ على نفس الجهاز ينجّم يزل hash أو يتغيير كلمة السر
-        # بسهولة عن طريق تزوّر هيدرات CF (أو حتى بلا هيدرات، wenn مؤتمر
-        # الملفات فمّاش عندو توقيع). هالشرط يضمن أن الطلب من 127.0.0.1
-        # لازم يكون عدّى على tunnel حقيقي عنده JWT صالح.
-        if cloudflare_access(engine)["team_domain"]:
-            if cloudflare_evidence(request, engine):
-                return "loopback+cf"
-            return "blocked"
+        # loopback **بلا** هيدر Cloudflare = المشغّل على نفس الجهاز
+        # (`curl 127.0.0.1:8099`): نصدّقوه مهما كان إعداد Cloudflare، باش
+        # config ناقص (team معمّر و audience فارغة) ما يسدّش الباب على
+        # صاحب الجهاز. أما loopback + هيدر CF = الطلب عدّى على cloudflared:
+        # هذا بعيد، و كي team معمّر يلزمو JWT موقّع صالح.
+        if team and carries_cloudflare_transport(request):
+            return "loopback+cf" if cloudflare_evidence(request, engine) else "blocked"
         return "loopback"
+    if _matches(host, trusted_proxies(engine)):
+        # proxy صريح في الكونفيغ: بلا `team_domain` الهيدرات وحدها كافية
+        # (header_only)؛ مع team لازم JWT موقّع، وإلا أي peer في نفس الـ CIDR
+        # ينجّم يعاود يفتح الـ tunnel بلا هويّة. loopback تفحص قبل هالمكا
+        # باش 127.0.0.1 ما ينجّمش يتعدّى فحص الـ JWT بحجّة trusted_proxies.
+        if not team:
+            return "trusted_proxies"
+        return "trusted_proxies+cloudflare" if cloudflare_evidence(request, engine) else "blocked"
     # peer من الإنترنت (حتى بـ Cf-Access / Cf-connecting-ip) ما يتصدّقش
     if cloudflare_evidence(request, engine) and _matches(host, trusted_networks(engine)):
         return "trusted_networks+cloudflare"
@@ -816,11 +832,11 @@ def trust_reason(request: Request, engine: Any) -> str:
 
 
 def client_is_trusted(request: Request, engine: Any) -> bool:
-    reason = trust_reason(request, engine)
-    # trust_reason now returns "blocked" for loopback with team_domain but no JWT.
-    # "loopback+cf" means loopback + valid JWT — that's trusted.
-    # "loopback" means loopback with no team_domain — that's trusted (header_only mode).
-    return reason != "blocked"
+    # كل قاعدة ترجّع "blocked" كان ما تحقّقتش الهويّة: "loopback" (مشغّل
+    # محلي)، "loopback+cf" / "trusted_proxies+cloudflare" /
+    # "trusted_networks+cloudflare" (JWT موقّع)، "trusted_proxies"
+    # (header_only بلا team).
+    return trust_reason(request, engine) != "blocked"
 
 
 def supplied_token(request: Request) -> str:

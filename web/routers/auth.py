@@ -79,14 +79,6 @@ def _client_ip(request: Request) -> str:
     return proxy.client_ip(request)
 
 
-def _has_cloudflare_transport(request: Request) -> bool:
-    """الطلب عدّى على cloudflared؟ (يزيد هيدرات النقل حتى كي يكلّم 127.0.0.1)"""
-    return any(
-        (request.headers.get(name) or "").strip()
-        for name in security.CLOUDFLARE_HEADERS
-    )
-
-
 def _is_loopback_peer(request: Request) -> bool:
     """الطلب جاي من نفس الجهاز **و بلا tunnel**؟
 
@@ -95,7 +87,7 @@ def _is_loopback_peer(request: Request) -> bool:
     الإنترنت: الخدمة تسمع على loopback برك، فأي طلب فيها لازم يكون عدّى
     على الـ tunnel، و الـ tunnel يزيدها دايًما.
     """
-    if _has_cloudflare_transport(request):
+    if security.carries_cloudflare_transport(request):
         return False
     try:
         return ipaddress.ip_address(proxy.peer_host(request)).is_loopback

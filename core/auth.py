@@ -445,7 +445,10 @@ def authenticate(conn: sqlite3.Connection, email: str, password: str) -> Optiona
     row = get_user_by_email(conn, email)
     if row is None or not verify_password(password or "", row["password_hash"]):
         return None
-    return ensure_platform_owner(conn, row)
+    # `get_user_by_email` يرجع الصف الخام (فيه `password_hash`): لازم نمشيو
+    # بـ `public_user` قبل ما يوصل للجلسة/الـ JSON، وإلا hash كلمة السر
+    # يتسرّب في جواب /api/auth/login. `public_user` يحسب `roles` زادة.
+    return ensure_platform_owner(conn, public_user(row))
 
 
 def set_password(conn: sqlite3.Connection, user_id: int, password: str) -> None:
