@@ -133,6 +133,57 @@ def test_dry_run_renders_the_service_unit(tmp_path):
     assert "--port 8099" not in text
 
 
+def test_rendered_unit_reads_the_genio_env_file(tmp_path):
+    """الوحدة المرندرة (اللي تتسجّل فعليًا) تقرا `/etc/genio-os/genio.env`.
+
+    الحراسة: `sed` متاع المسارات/الحساب/المنفذ ما لازمش يخسّر EnvironmentFile،
+    وإلا GENIO_CF_ACCESS_AUD و GENIO_OWNER_EMAILS ما يوصلوش للخدمة (حالة TN).
+    """
+    result = _run_dry(tmp_path / "inst")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    unit = tmp_path / "inst" / ".genio-os.service.rendered"
+    directives = [
+        line.strip()
+        for line in unit.read_text(encoding="utf-8").splitlines()
+        if line.strip().startswith("EnvironmentFile=")
+    ]
+    assert "EnvironmentFile=-/etc/genio-os/genio.env" in directives, directives
+
+
+def test_check_mode_flags_an_installed_unit_that_ignores_genio_env(tmp_path):
+    """الوحدة المسجّلة بلا EnvironmentFile (وحدة TN القديمة) ⇒ `--check` يفشل.
+
+    بلا هالفحص، `--check` يقول "مطابق للريبو" و الخدمة تبقى تتجاهل genio.env.
+    """
+    inst = tmp_path / "inst"
+    assert _run_dry(inst).returncode == 0
+
+    systemd = tmp_path / "systemd"
+    systemd.mkdir()
+    (systemd / "genio-os.service").write_text(
+        "[Service]\nUser=hitech\nExecStart=/data/genio-os/venv/bin/uvicorn "
+        "web.server:app --host 0.0.0.0 --port 8099\n",
+        encoding="utf-8",
+    )
+
+    check = subprocess.run(
+        ["bash", str(SCRIPT), "--check"],
+        env={
+            **os.environ,
+            "GENIO_INSTALL_DIR": str(inst),
+            "GENIO_SYSTEMD_DIR": str(systemd),
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert check.returncode != 0, check.stdout + check.stderr
+    output = check.stdout + check.stderr
+    assert "genio.env" in output, output
+    assert "/etc/genio-os/genio.env" in output, output
+
+
 def test_installer_fails_without_a_repo(tmp_path):
     """كان السكريبت يتشغّل من مجلّد بلا كود، لازم يفشل بوضوح ماشي يولّد v5."""
     lonely = tmp_path / "lonely"

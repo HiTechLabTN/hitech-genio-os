@@ -47,6 +47,8 @@ PORT="${GENIO_PORT:-8099}"
 OLLAMA_HOST="${GENIO_OLLAMA_HOST:-http://pop-os:11434}"
 PRIMARY_MODEL="${GENIO_PRIMARY_MODEL:-ornith-1.5:9b}"
 SERVICE_NAME="genio-os.service"
+# مجلّد وحدات systemd: يتبدّل في الاختبارات باش نفحصو وحدة مسجّلة بلا ما نمسّو /etc
+SYSTEMD_DIR="${GENIO_SYSTEMD_DIR:-/etc/systemd/system}"
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # الكود اللي لازم ينسخ — ما فمّاش نسخة داخل السكريبت
@@ -96,6 +98,15 @@ check_install() {
             drift=1
         fi
     done
+    # الوحدة المسجّلة في systemd: وحدة قديمة مكتوبة بليد (كيما في TN) ما
+    # تقراش `/etc/genio-os/genio.env`، فـ GENIO_CF_ACCESS_AUD و GENIO_OWNER_EMAILS
+    # ما يوصلوش للخدمة بلا ما يبان شي. `--check` لازم يفضحها.
+    local unit="${SYSTEMD_DIR}/${SERVICE_NAME}"
+    if [ -f "${unit}" ] && ! grep -qE '^[[:space:]]*EnvironmentFile=-?[[:space:]]*/etc/genio-os/genio\.env' "${unit}"; then
+        warn_msg "الوحدة ${unit} ما تقراش /etc/genio-os/genio.env"
+        warn_msg "⇒ GENIO_CF_ACCESS_AUD ما يوصلش للخدمة — عاود شغّل السكريبت (بلا --check)"
+        drift=1
+    fi
     if [ "${drift}" -eq 0 ]; then
         ok_msg "التثبيت مطابق للريبو"
         exit 0
@@ -305,15 +316,20 @@ if [ -f "${UNIT_SRC}" ]; then
         -e "s#^Group=.*#Group=$(id -gn)#" \
         -e "s#--port [0-9]\+#--port ${EFFECTIVE_PORT}#" \
         "${UNIT_SRC}" > "${UNIT_RENDERED}"
+    # حارس: وحدة بلا EnvironmentFile تتجاهل genio.env كامل — الخدمة تخدم
+    # بلا GENIO_CF_ACCESS_AUD ولا GENIO_OWNER_EMAILS و ما يبانش والو.
+    if ! grep -qE '^[[:space:]]*EnvironmentFile=' "${UNIT_RENDERED}"; then
+        die "${UNIT_SRC} بلا EnvironmentFile — ما نسجّلوهاش: genio.env ما يتقراش"
+    fi
     if [ "${DRY_RUN}" = "1" ]; then
         info_msg "DRY_RUN: الوحدة موجودة في ${UNIT_RENDERED}"
     elif [ "${SKIP_SYSTEMD}" = "1" ]; then
         warn_msg "--no-service: الوحدة ما تسجّلتش في systemd (موجودة في ${UNIT_RENDERED})"
         info_msg "باش تسجّلها: systemctl copy من ${UNIT_RENDERED} لـ /etc/systemd/system/${SERVICE_NAME}"
     else
-        ${SUDO} cp "${UNIT_RENDERED}" "/etc/systemd/system/${SERVICE_NAME}"
+        ${SUDO} cp "${UNIT_RENDERED}" "${SYSTEMD_DIR}/${SERVICE_NAME}"
         ${SUDO} systemctl daemon-reload
-        ok_msg "الوحدة مثبّتة في /etc/systemd/system/${SERVICE_NAME}"
+        ok_msg "الوحدة مثبّتة في ${SYSTEMD_DIR}/${SERVICE_NAME}"
     fi
 else
     warn_msg "deployment/genio-os.service ما موجودش — ما نكتبوش وحدة من راسنا"

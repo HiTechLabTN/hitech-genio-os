@@ -171,6 +171,70 @@ security.trusted_networks في config.json ولا من GENIO_TRUSTED_NETWORKS.
 لازم يعطي `"cf_jwt": "valid"` و `"cf_access_configured": true` على طلب
 حقيقي عبر الدومين، و `"bad_signature"`/`"expired"` كان التحقّق يرفض.
 
+### 3.2.1) من AUD في Zero Trust إلى `trust_mode: "jwt"`
+
+الترتيب هذا يخلّي `/api/diag` يعطي `"trust_mode": "jwt"` و
+`"config_errors": []`. الناقص يبان صريح: `team_domain` بلا `audience` ⇒
+`config_invalid`، و `team_domain` فارغ ⇒ `header_only` (ولا `inert`).
+
+**1) هات الـ AUD** — Zero Trust → **Access** → **Applications** → التطبيق
+متاع `go.hitech.tn` → **Overview** → **Application Audience (AUD) Tag**
+(سلسلة hex). ولا من الـ API (token عندو `Access: Apps: Read`):
+
+```bash
+curl -s "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/access/apps/$APP_ID" \
+  -H "Authorization: Bearer $CF_API_TOKEN" | jq -r '.result.aud'
+```
+
+**2) اكتبو في `/etc/genio-os/genio.env`** (600، root:root — ما يمشيش في
+الريبو ولا في `config.json`):
+
+```bash
+sudo install -d -m 750 /etc/genio-os
+# غير كان الملف ما موجودش — الموجود ما نمسّوهش
+sudo install -m 600 -o root -g root \
+  /data/genio-os/deployment/genio.env.template /etc/genio-os/genio.env
+sudoedit /etc/genio-os/genio.env
+```
+
+وخلّي فيها الزوز سطور (سطر = `KEY=value`، بلا `export` و بلا quotes):
+
+```
+GENIO_CF_ACCESS_TEAM_DOMAIN=hitechtn.cloudflareaccess.com
+GENIO_CF_ACCESS_AUD=<AUD من Cloudflare>
+```
+
+الزوز لازمين: `AUD` وحدو ما يتستعملش كان `team_domain` معمّر.
+
+**3) عاود شغّل الوحدة** — `daemon-reload` وحدها ما تعاودش تقرا
+`EnvironmentFile`، لازم restart:
+
+```bash
+systemctl cat genio-os | grep '^EnvironmentFile='   # لازم: EnvironmentFile=-/etc/genio-os/genio.env
+sudo systemctl restart genio-os
+# الوصول للعملية: يطبع 1، ماشي القيمة
+sudo tr '\0' '\n' < "/proc/$(systemctl show -p MainPID --value genio-os)/environ" \
+  | grep -c '^GENIO_CF_ACCESS_AUD='
+```
+
+كان `EnvironmentFile` ما بانش، الوحدة القديمة مازالت مسجّلة: عاود
+`sudo bash /data/genio-os/install_genio_os.sh` (يعيد نسخ الوحدة من الريبو).
+
+**4) تحقّق** — من نفس الجهاز (loopback بلا هيدرات Cloudflare يبقى موثوق):
+
+```bash
+curl -s http://127.0.0.1:8099/api/diag \
+  | jq '{trust_mode, config_errors, cf_access_configured}'
+# { "trust_mode": "jwt", "config_errors": [], "cf_access_configured": true }
+
+curl -s https://go.hitech.tn/api/diag | jq '.cf_jwt'   # "valid" من طلب حقيقي عبر Access
+```
+
+كان بقى `header_only`: `GENIO_CF_ACCESS_TEAM_DOMAIN` ما وصلش للخدمة. كان رجع
+`config_invalid`: اقرا `config_errors` (غالبًا `audience` فارغة ولا فيها
+placeholder). ما تنساش `sudo systemctl restart genio-os` بعد كل تعديل في
+`genio.env`.
+
 **كان `cf_jwt` ما هوش `valid`:**
 
 | القيمة | المعنى | العلاج |
